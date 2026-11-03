@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import { createTwoFilesPatch } from 'diff';
 import { checkSyntax, version } from './syntax';
+import { fileTextDecoder, utf8Bom, withoutUtf8Bom } from './utf8';
 import { findVueElements } from './vue-elements';
 import { searchIgnored as ignored, walkSearchFiles } from './file-search';
 import type { Approval, Change, EngineEvent, RunEvidence, Mode, RunChange, CommandSession } from '../shared/types';
@@ -101,7 +102,7 @@ export class ToolRegistry {
       if (!stat.isFile() || stat.size > 262144) throw new Error('仅支持 256 KB 以内的普通文本文件');
       const buffer = await handle.readFile();
       if (buffer.includes(0)) throw new Error('不支持二进制文件');
-      return new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+      return fileTextDecoder.decode(buffer);
     } finally { await handle.close(); }
   }
   async projectInstructions(input = '.') {
@@ -116,7 +117,7 @@ export class ToolRegistry {
       const agentPath = path.join(dir, 'AGENTS.md');
       try {
         const safe = await this.resolve(path.relative(this.root, agentPath));
-        const text = await this.read(safe);
+        const text = withoutUtf8Bom(await this.read(safe));
         if (text.length > 16000) throw new Error('AGENTS.md 过长，请缩短项目指令');
         if (this.instructions.get(safe) !== hash(text)) {
           this.instructions.set(safe, hash(text));
@@ -174,7 +175,7 @@ export class ToolRegistry {
     } else if (name === 'read_file') {
       const full = await this.resolve(args.path), text = await this.read(full);
       this.seen.set(full, hash(text));
-      const lines = text.split('\n');
+      const lines = withoutUtf8Bom(text).split('\n');
       const displayed: string[] = []; let length = 0;
       for (let i = args.startLine - 1; i < Math.min(lines.length, args.startLine - 1 + args.lines); i++) {
         const line = `${i + 1}: ${lines[i]}`;
@@ -193,7 +194,7 @@ export class ToolRegistry {
         if (args.mode === 'name') { if (rel.toLowerCase().includes(needle)) results.push(rel); }
         else {
           try {
-            const contents = await this.read(await this.resolve(rel));
+            const contents = withoutUtf8Bom(await this.read(await this.resolve(rel)));
             // Walk lines without allocating a full split array, stopping at the cap.
             let start = 0, lineNumber = 1;
             while (start <= contents.length && results.length < 50) {
@@ -230,15 +231,15 @@ export class ToolRegistry {
     if (before !== null && this.seen.get(full) !== hash(before)) throw new Error('文件尚未读取或被外部修改，请重新 read_file 后再编辑');
     if (edit && before === null) throw new Error('文件不存在，请使用 write_file 创建');
     if (before !== null && (await fs.stat(full)).nlink > 1) throw new Error('不修改具有多个硬链接的文件');
-    let after = args.content;
+    let after: string = args.content;
     if (edit) {
       const original = before!;
-      const starts = [0];
+      const starts = [original.startsWith(utf8Bom) ? 1 : 0];
       for (let i = 0; i < original.length; i++) if (original[i] === '\n') starts.push(i + 1);
       if (args.startLine !== undefined && (args.startLine > starts.length || args.endLine > starts.length)) {
         throw new EditMatchError(path.relative(this.root, full), `目标行范围越界，文件共 ${starts.length} 行。请重新 read_file 获取当前行号。`);
       }
-      const start = args.startLine === undefined ? 0 : starts[args.startLine - 1];
+      const start = starts[(args.startLine ?? 1) - 1];
       const end = args.endLine === undefined ? original.length : (starts[args.endLine] ?? original.length);
       if (lineEdit) {
         const readRange = this.readRanges.get(full);
@@ -270,6 +271,8 @@ export class ToolRegistry {
       }
       const position = positions[0];
       after = original.slice(0, position) + args.newText + original.slice(position + args.oldText.length);
+    } else if (before?.startsWith(utf8Bom) && !after.startsWith(utf8Bom)) {
+      after = utf8Bom + after;
     }
     if (Buffer.byteLength(after) > 262144) throw new Error('修改后文件超过 256 KB');
     const rel = path.relative(this.root, full);
@@ -280,8 +283,13 @@ export class ToolRegistry {
       // Read dependency declarations only. Do not import any project package.
       let dir = path.dirname(full);
       for (;;) {
-        try { const pkg = JSON.parse(await this.read(await this.resolve(path.relative(this.root, path.join(dir, 'package.json'))))); const dep = pkg.dependencies?.vue || pkg.devDependencies?.vue || pkg.peerDependencies?.vue; const major = String(dep || '').match(/(?:^|[^0-9])([23])\./)?.[1]; if (major) { vueMajor = Number(major) as 2 | 3; break; } }
-        catch (e: any) { if (e.code !== 'ENOENT' && !(e instanceof SyntaxError)) throw e; }
+        try {
+          const manifest = await this.read(await this.resolve(path.relative(this.root, path.join(dir, 'package.json'))));
+          const pkg = JSON.parse(withoutUtf8Bom(manifest));
+          const dep = pkg.dependencies?.vue || pkg.devDependencies?.vue || pkg.peerDependencies?.vue;
+          const major = String(dep || '').match(/(?:^|[^0-9])([23])\./)?.[1];
+          if (major) { vueMajor = Number(major) as 2 | 3; break; }
+        } catch (e: any) { if (e.code !== 'ENOENT' && !(e instanceof SyntaxError)) throw e; }
         if (dir === this.root) break; dir = path.dirname(dir);
       }
     }

@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ToolRegistry } from './tools';
 import { version } from './syntax';
+import { withoutUtf8Bom } from './utf8';
 import type { Project, FileReference, CapturedReference, FilePage, RunChange } from '../shared/types';
 import { createTwoFilesPatch } from 'diff';
 import { randomUUID } from 'node:crypto';
@@ -30,7 +31,7 @@ export async function listDirectory(root: string, directory = '.') {
 }
 export async function previewFile(root: string, file: string, startLine = 1): Promise<FilePage> {
   const tools = await projectFiles(root), text = await tools.read(await tools.resolve(file));
-  const lines = text.split('\n');
+  const lines = withoutUtf8Bom(text).split('\n');
   if (!Number.isInteger(startLine) || startLine < 1 || startLine > lines.length) throw new Error('预览起始行越界');
   const selected: string[] = []; let size = 0;
   for (const line of lines.slice(startLine - 1, startLine + 99)) {
@@ -49,7 +50,7 @@ export async function captureReferences(project: Project, references: FileRefere
     try { text = await tools.read(await tools.resolve(ref.path)); }
     catch (e: any) { throw new Error(`文件引用失效 ${ref.path}：${e.code === 'ENOENT' ? '文件不存在' : e.message}`); }
     if (version(text) !== ref.version) throw new Error(`文件已被外部修改，请重新预览并选择引用：${ref.path}`);
-    const lines = text.split('\n');
+    const lines = withoutUtf8Bom(text).split('\n');
     if (ref.scope === 'file') {
       if (ref.startLine !== 1 || ref.endLine !== lines.length) throw new Error(`整文件引用范围已失效，请重新选择：${ref.path}`);
       totalBytes += Buffer.byteLength(text,'utf8');

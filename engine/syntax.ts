@@ -5,12 +5,14 @@ import { parse as parseTemplate } from '@vue/compiler-dom';
 import path from 'node:path';
 import type { CheckResult } from '../shared/types';
 import { createHash } from 'node:crypto';
+import { withoutUtf8Bom } from './utf8';
 export const version = (text: string) => createHash('sha256').update(text).digest('hex');
 const js = (text: string, lang: string) => parseJS(text, { sourceType: 'unambiguous', plugins: [...(lang.includes('ts') ? ['typescript' as const] : []), ...(lang.includes('x') || lang === 'js' ? ['jsx' as const] : []), 'decorators-legacy'], errorRecovery: false });
 // Only bundled parsers run here; project configuration and scripts are never loaded.
-export function checkSyntax(file: string, text: string, vueMajor?: 2 | 3): CheckResult {
+export function checkSyntax(file: string, source: string, vueMajor?: 2 | 3): CheckResult {
   const ext = path.extname(file).toLowerCase().slice(1);
-  const check: CheckResult = { path: file, status: 'passed', parser: ext, message: '语法解析通过；业务行为仍需验收', at: Date.now(), version: version(text) };
+  const check: CheckResult = { path: file, status: 'passed', parser: ext, message: '语法解析通过；业务行为仍需验收', at: Date.now(), version: version(source) };
+  const text = withoutUtf8Bom(source);
   try {
     if (ext === 'json') JSON.parse(text);
     else if (['js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'mts', 'cts'].includes(ext)) js(text, ext);

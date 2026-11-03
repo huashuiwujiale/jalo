@@ -16,14 +16,16 @@ async function fixture() {
   await tools.init();
   return { tools, root, cleanup: () => fs.rm(home, { recursive: true, force: true }) };
 }
-test('Vue complete-element deletion preserves adjacent export, CRLF, script and records actual change', async () => {
+test('Vue complete-element deletion preserves adjacent export, BOM, CRLF and script', async () => {
   const f = await fixture();
   try {
+    const original = '\uFEFF' + source;
+    await fs.writeFile(path.join(f.root, 'page.vue'), original);
     const located = JSON.parse(await f.tools.execute('find_vue_elements', { path: 'page.vue', selector }));
     assert.equal(located.count, 1); assert.equal(located.editable, true);
     assert.equal(located.candidates[0].startLine, 3);
     await f.tools.execute('edit_vue_element', { path: 'page.vue', selector, expectedVersion: located.version, newText: '' });
-    assert.equal(await fs.readFile(path.join(f.root, 'page.vue'), 'utf8'), source.replace(located.candidates[0].source, ''));
+    assert.equal(await fs.readFile(path.join(f.root, 'page.vue'), 'utf8'), original.replace(located.candidates[0].source, ''));
     assert.deepEqual(f.tools.evidence().changedFiles, ['page.vue']);
     await assert.rejects(f.tools.execute('edit_vue_element', { path: 'page.vue', selector, expectedVersion: located.version, newText: '' }), /失效/);
   } finally { await f.cleanup(); }

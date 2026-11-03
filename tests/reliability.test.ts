@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { ToolRegistry, toolsForMode } from '../engine/tools';
 import { TaskRunner } from '../engine/runner';
 import { checkSyntax, version } from '../engine/syntax';
@@ -112,6 +112,59 @@ test('independent runs, safe rollback, new-file recovery, and conflict preservat
     await fs.writeFile(path.join(x.root,'a.txt'),'two'); await restoreFile(x.root,two,path.join(x.home,'recovery')); assert.equal(await fs.readFile(path.join(x.root,'a.txt'),'utf8'),'one');
     const log=await restoreFile(x.root,one,path.join(x.home,'recovery')); await assert.rejects(fs.access(path.join(x.root,'a.txt'))); assert.equal(JSON.parse(await fs.readFile(log,'utf8')).after,'one');
     await assert.rejects(rollbackPreview(x.root,{...one,state:'uncertain'}),/核验/);
+  } finally { await x.cleanup(); }
+});
+test('BOM survives first-line edits and full writes, and backups and rollback reproduce the exact bytes', async () => {
+  const x = await fixture();
+  try {
+    const file = 'sample.json', full = path.join(x.root, file);
+    const original = Buffer.from('\uFEFF{"名称":"初稿"}\r\n');
+    await fs.writeFile(full, original);
+    await x.tools.execute('read_file', { path: file });
+    await x.tools.execute('edit_file', { path: file, oldText: '初稿', newText: '二稿' });
+    assert.deepEqual(await fs.readFile(full), Buffer.from('\uFEFF{"名称":"二稿"}\r\n'));
+    await x.tools.execute('read_file', { path: file });
+    await x.tools.execute('replace_lines', { path: file, startLine: 1, endLine: 1, newText: '{}' });
+    assert.deepEqual(await fs.readFile(full), Buffer.from('\uFEFF{}\r\n'));
+
+    const final = Buffer.from('\uFEFF{"done":true}\r\n');
+    await x.tools.execute('write_file', { path: file, content: '{"done":true}\r\n' });
+    assert.deepEqual(await fs.readFile(full), final);
+    assert.match(await x.tools.execute('write_file', { path: file, content: final.toString('utf8') }), /未改变/);
+    const change = x.events.findLast(e => e.type === 'change');
+    assert.ok(change?.type === 'change' && change.checkpoint);
+    const checkpoint = change.checkpoint;
+    assert.equal(checkpoint.beforeVersion, createHash('sha256').update(original).digest('hex'));
+    assert.equal(checkpoint.afterVersion, createHash('sha256').update(final).digest('hex'));
+    assert.equal(checkpoint.check.version, checkpoint.afterVersion);
+    const backup = path.join(x.home, 'backup', version(file) + '.json');
+    assert.deepEqual(Buffer.from(JSON.parse(await fs.readFile(backup, 'utf8')).before), original);
+
+    await fs.writeFile(full, final.subarray(3));
+    await assert.rejects(restoreFile(x.root, checkpoint, path.join(x.home, 'recovery')), /回退冲突/);
+    assert.deepEqual(await fs.readFile(full), final.subarray(3));
+    await fs.writeFile(full, final);
+    const log = await restoreFile(x.root, checkpoint, path.join(x.home, 'recovery'));
+    assert.deepEqual(Buffer.from(JSON.parse(await fs.readFile(log, 'utf8')).after), final);
+    assert.deepEqual(await fs.readFile(full), original);
+  } finally { await x.cleanup(); }
+});
+test('a BOM-only external change invalidates a reference and stops a pending edit', async () => {
+  const x = await fixture();
+  try {
+    const file = 'sample.txt', full = path.join(x.root, file);
+    await fs.writeFile(full, 'same');
+    await x.tools.execute('read_file', { path: file });
+    const page = await previewFile(x.root, file);
+    const project = { id: randomUUID(), name: 'fixture', path: x.root };
+    const ref = { projectId: project.id, path: file, startLine: 1, endLine: 1, version: page.version };
+    await fs.writeFile(full, '\uFEFFsame');
+    const updated = await previewFile(x.root, file);
+    assert.equal(updated.content, page.content); assert.notEqual(updated.version, page.version);
+    await assert.rejects(captureReferences(project, [ref]), /外部修改/);
+    await assert.rejects(x.tools.execute('edit_file', { path: file, oldText: 'same', newText: 'new' }), /外部修改/);
+    assert.deepEqual(await fs.readFile(full), Buffer.from('\uFEFFsame'));
+    assert.equal(x.checkpoints.length, 0);
   } finally { await x.cleanup(); }
 });
 test('database upgrade backs up original bytes, preserves history and persists runs/checkpoints', async () => {

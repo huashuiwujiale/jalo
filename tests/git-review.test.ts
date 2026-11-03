@@ -47,6 +47,53 @@ test('Git review captures staged, unstaged, new, deleted and renamed files witho
     await fs.mkdir(path.join(x.root, 'nested')); await assert.rejects(gitStatus(path.join(x.root, 'nested')), /根目录/);
   } finally { await x.cleanup(); }
 });
+test('status, patch and version recheck never run included clean or worktree process filters', async () => {
+  const x = await fixture();
+  try {
+    const files = ['clean.txt', 'process.txt'];
+    for (const file of files) await fs.writeFile(path.join(x.root, file), 'old\n');
+    await x.git('add', '.'); await x.git('commit', '-qm', 'baseline');
+    await fs.writeFile(path.join(x.root, '.git/info/attributes'), 'clean.txt filter=custom\nprocess.txt filter=stream\n');
+    await x.git('config', '--file', '.git/drivers.config', 'filter.custom.clean', 'touch clean-ran && cat');
+    await x.git('config', 'include.path', 'drivers.config');
+    await x.git('config', 'extensions.worktreeConfig', 'true');
+    await x.git('config', '--worktree', 'filter.stream.process', 'touch process-ran && exit 1');
+    await x.git('config', '--worktree', 'filter.stream.required', 'true');
+    for (const file of files) {
+      await fs.writeFile(path.join(x.root, file), 'new\n');
+      await fs.utimes(path.join(x.root, file), 1000000000, 1000000000);
+    }
+    const metadata = ['index', 'config', 'config.worktree', 'drivers.config'];
+    const readMetadata = () => Promise.all(metadata.map(file => fs.readFile(path.join(x.root, '.git', file))));
+    const original = await readMetadata();
+    assert.deepEqual((await gitStatus(x.root)).files.map(f => f.path), files);
+    for (const file of files) {
+      const capture = await gitPatch(x.root, file);
+      assert.match(capture.patch, /-old\n\+new/);
+      assert.equal((await gitPatch(x.root, file, capture.version)).version, capture.version);
+    }
+    for (const file of ['clean-ran', 'process-ran']) await assert.rejects(fs.access(path.join(x.root, file)), { code: 'ENOENT' });
+    assert.deepEqual(await readMetadata(), original);
+  } finally { await x.cleanup(); }
+});
+test('linked worktree review uses its own HEAD and index and shared repository excludes', async () => {
+  const x = await fixture(), parent = await fs.mkdtemp(path.join(os.tmpdir(), 'jalo-linked-'));
+  try {
+    await fs.writeFile(path.join(x.root, 'a.txt'), 'first\n');
+    await x.git('add', 'a.txt'); await x.git('commit', '-qm', 'first');
+    const linked = path.join(parent, 'checkout');
+    await x.git('worktree', 'add', '--detach', linked);
+    await fs.writeFile(path.join(x.root, 'a.txt'), 'main\n');
+    await x.git('commit', '-qam', 'main only');
+    await fs.writeFile(path.join(x.root, '.git/info/exclude'), 'ignored.txt\n');
+    await fs.writeFile(path.join(linked, 'ignored.txt'), '');
+    await fs.writeFile(path.join(linked, 'a.txt'), 'linked\n');
+    await x.git('-C', linked, 'add', 'a.txt');
+    assert.deepEqual((await gitStatus(linked)).files, [{ path: 'a.txt', index: 'M', workingTree: ' ' }]);
+    assert.match((await gitPatch(linked, 'a.txt')).patch, /-first\n\+linked/);
+    assert.deepEqual((await gitStatus(x.root)).files, []);
+  } finally { await x.cleanup(); await fs.rm(parent, { recursive: true, force: true }); }
+});
 test('Git review handles unborn repositories, bounds results and rejects unsafe or oversized files', async () => {
   const x = await fixture();
   try {

@@ -84,7 +84,7 @@ test('cached names reflect creates, renames, deletes and file or parent link rep
 });
 
 test('directory notifications invalidate cached names even when all metadata stamps are unchanged', async t => {
-  const x = await fixture(), index = new FileNameIndex();
+  const x = await fixture(), index = new FileNameIndex({ recursiveWatch: false });
   try {
     const src = path.join(x.root, 'src'); await fs.mkdir(src);
     await fs.writeFile(path.join(src, 'one.ts'), 'one');
@@ -130,11 +130,42 @@ test('watch errors and unavailable monitoring fall back to rescans, and eviction
   } finally { index.clear(); t.mock.restoreAll(); await x.cleanup(); }
 });
 
-test('watch handles stay bounded and an index cleared during a scan cannot retain them', async t => {
-  const x = await fixture(), index = new FileNameIndex();
+test('recursive watch reuses large project indexes and filters notifications from skipped subtrees', async t => {
+  const x = await fixture(), index = new FileNameIndex({ recursiveWatch: true });
+  try {
+    await Promise.all(Array.from({ length: 130 }, (_, i) => fs.mkdir(path.join(x.root, String(i)))));
+    await fs.writeFile(path.join(x.root, '129', 'file.ts'), '');
+    await fs.mkdir(path.join(x.root, 'generated'));
+    await fs.writeFile(path.join(x.root, '.gitignore'), 'generated/\n');
+    const watchers: { notify: (event: string, name: string | null) => void; closed: boolean }[] = [];
+    t.mock.method(fsSync, 'watch', (root: string, options: { recursive?: boolean }, notify: typeof watchers[number]['notify']) => {
+      assert.equal(root, x.root); assert.equal(options.recursive, true);
+      const watcher = Object.assign(new EventEmitter(), { notify, closed: false, close() { this.closed = true; } });
+      watchers.push(watcher); return watcher;
+    });
+    const open = fs.opendir; let opens = 0;
+    t.mock.method(fs, 'opendir', async (full: string) => { opens++; return open(full); });
+    assert.deepEqual((await index.search(x.root, 'f', x.tools)).paths, ['129/file.ts']);
+    assert.equal(opens, 131); assert.equal(watchers.length, 1);
+    watchers[0].notify('rename', 'generated/output.ts');
+    assert.deepEqual((await index.search(x.root, 'fi', x.tools)).paths, ['129/file.ts']);
+    assert.equal(opens, 131);
+    watchers[0].notify('rename', '129/file.ts');
+    await index.search(x.root, 'file', x.tools);
+    assert.equal(opens, 262); assert.equal(watchers[0].closed, true);
+    watchers[1].notify('rename', null);
+    await index.search(x.root, 'file', x.tools);
+    assert.equal(opens, 393); assert.equal(watchers.length, 3);
+    index.clear(); assert.ok(watchers.every(w => w.closed));
+  } finally { index.clear(); t.mock.restoreAll(); await x.cleanup(); }
+});
+
+test('unavailable recursive watch falls back to bounded watches and releases them after clear during a scan', async t => {
+  const x = await fixture(), index = new FileNameIndex({ recursiveWatch: true });
   const watchers: { closed: boolean }[] = [];
   try {
-    t.mock.method(fsSync, 'watch', () => {
+    t.mock.method(fsSync, 'watch', (_root: string, options: { recursive?: boolean }) => {
+      if (options.recursive) throw new Error('recursive watch unavailable');
       const watcher = Object.assign(new EventEmitter(), { closed: false, close() { this.closed = true; } });
       watchers.push(watcher); return watcher as any;
     });

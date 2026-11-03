@@ -55,9 +55,22 @@ function release(index?: Index) {
   index.watchers.clear();
 }
 
+function watchProjectTree(root: string, index: Index, scanned: Set<string>) {
+  try {
+    const watcher = watch(root, { recursive: true, persistent: false }, (_event, name) => {
+      // Only changes in directories visited by the walk can affect this index.
+      const full = name && path.resolve(root, name);
+      if (!full || full === root || scanned.has(path.dirname(full))) index.dirty = true;
+    });
+    index.watchers.set(root, watcher);
+    watcher.on('error', () => release(index));
+    return true;
+  } catch { return false; } // Try bounded directory watches on unsupported filesystems.
+}
+
 export class FileNameIndex {
   private projects = new Map<string, Cached>();
-  constructor(private options: { maxEntries?: number; maxProjects?: number; maxAgeMs?: number; now?: () => number } = {}) {}
+  constructor(private options: { maxEntries?: number; maxProjects?: number; maxAgeMs?: number; now?: () => number; recursiveWatch?: boolean } = {}) {}
   clear(root?: string) {
     for (const [key, entry] of this.projects) if (root === undefined || key === root) {
       entry.disposed = true; release(entry.index); this.projects.delete(key);
@@ -113,10 +126,15 @@ export class FileNameIndex {
     const next: Index = { files, directories, truncated: false, builtAt: this.now(), dirty: false, watchers: new Map() };
     const budget = { maxEntries: this.options.maxEntries ?? 10000, visited: 0, truncated: false };
     try {
+      const scanned = new Set<string>();
+      const recursive = (this.options.recursiveWatch ?? process.platform === 'darwin') &&
+        watchProjectTree(await access.resolve('.'), next, scanned);
       for await (const file of walkSearchFiles(access, '.', budget, undefined, async full => {
         const info = await fs.lstat(full);
         directories.push({ path: full, stamp: stamp(info) });
-        if (!info.isDirectory() || next.dirty || next.watchers.has(full)) return;
+        if (!info.isDirectory() || next.dirty) return;
+        if (recursive) { scanned.add(full); return; }
+        if (next.watchers.has(full)) return;
         // Bound OS handles independently of the traversal budget. If monitoring
         // is unavailable or exceeds this cap, rescan instead of reusing stale data.
         if (next.watchers.size >= 128) { release(next); return; }
