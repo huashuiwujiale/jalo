@@ -29,6 +29,32 @@ test('search follows nested gitignore rules, invalidates edited rules and suppor
 });
 import { ToolRegistry } from '../engine/tools';
 
+test('filename search matches abbreviated slash-separated components in path order', async () => {
+  const x = await fixture(), index = new FileNameIndex();
+  try {
+    const files = ['src/views/distrib/activity/index.vue', 'src/views/distrib/chf/activity/index.vue',
+      'src/views/sale/accountActivity/index.vue', 'src/views/activity/nested/index.ts',
+      'src/views/index/activity.vue', 'src/views/activity-index.vue'];
+    for (const file of files) {
+      await fs.mkdir(path.dirname(path.join(x.root, file)), { recursive: true });
+      await fs.writeFile(path.join(x.root, file), '');
+    }
+    const expected = files.slice(0, 4).sort((a, b) => a.localeCompare(b));
+    for (const query of ['acti/index', 'ACTI/INDEX', 'views/acti/index', 'src/views/distrib/acti/index']) {
+      const matches = query.startsWith('src/') ? expected.filter(p => p.includes('/distrib/')) : expected;
+      assert.deepEqual((await index.search(x.root, query, x.tools)).paths, matches, query);
+    }
+    assert.deepEqual((await index.search(x.root, 'acti/index ext:vue in:src/views/distrib', x.tools)).paths,
+      expected.filter(p => p.includes('/distrib/')));
+    assert.deepEqual((await index.search(x.root, 'activity/index.vue', x.tools)).paths,
+      expected.filter(p => p.endsWith('.vue')));
+    assert.deepEqual((await index.search(x.root, 'src/views/distrib/activity/index.vue', x.tools)).paths, files.slice(0, 2));
+    assert.deepEqual((await index.search(x.root, 'acti/missing/index', x.tools)).paths, []);
+    assert.deepEqual((await index.search(x.root, 'acti/acti/index', x.tools)).paths, []);
+    assert.equal((await index.search(x.root, 'index', x.tools)).paths.length, files.length);
+  } finally { index.clear(); await x.cleanup(); }
+});
+
 async function fixture() {
   // Match ToolRegistry.init() canonicalization, including macOS /var -> /private/var.
   const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'jalo-search-'))), root = path.join(home, 'project');

@@ -48,6 +48,18 @@ type Index = { files: { path: string; lower: string }[]; directories: DirectoryS
   dirty: boolean; watchers: Map<string, FSWatcher> };
 type Cached = { index?: Index; pending?: Promise<Index>; disposed?: boolean };
 
+function matchesPath(file: string, parts: string[]) {
+  // Abbreviated components match in path order, allowing omitted directories.
+  const segments = file.split('/');
+  let next = 0;
+  for (const part of parts) {
+    while (next < segments.length && !segments[next].includes(part)) next++;
+    if (next === segments.length) return false;
+    next++;
+  }
+  return true;
+}
+
 function release(index?: Index) {
   if (!index) return;
   index.dirty = true;
@@ -91,11 +103,13 @@ export class FileNameIndex {
     const extensions = tokens.filter(t => t.startsWith('ext:')).map(t => t.slice(4).replace(/^\./, ''));
     const directories = tokens.filter(t => t.startsWith('in:')).map(t => t.slice(3).replace(/\/$/, ''));
     const words = tokens.filter(t => !t.startsWith('ext:') && !t.startsWith('in:'));
-    const ranked = index.files.filter(file => words.every(word => file.lower.includes(word)) &&
+    const wordParts = words.map(word => word.split('/').filter(Boolean));
+    const ranked = index.files.filter(file => wordParts.every(parts => matchesPath(file.lower, parts)) &&
       (!extensions.length || extensions.includes(path.extname(file.lower).slice(1))) &&
       directories.every(dir => file.lower.startsWith(dir + '/'))).sort((a, b) => {
         const score = (file: typeof a) => { const name = path.basename(file.lower); return words.reduce((n, word) => n + (name === word ? 0 : name.startsWith(word) ? 1 : name.includes(word) ? 2 : 3), 0); };
-        return score(a) - score(b) || a.path.localeCompare(b.path);
+        const partials = (file: typeof a) => words.filter(word => !file.lower.includes(word)).length;
+        return partials(a) - partials(b) || score(a) - score(b) || a.path.localeCompare(b.path);
       });
     let truncated = index.truncated;
     for (const file of ranked) {
