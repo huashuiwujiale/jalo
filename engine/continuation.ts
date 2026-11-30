@@ -9,8 +9,17 @@ import { runnerPrompt } from './runner';
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 const excerpt = (text: string, limit: number) => text.length <= limit ? text : text.slice(0, limit) + '…[摘要省略，完整记录见历史]';
+// 按 run.id 定位当前轮次与有效续接段边界，避免对象克隆导致 indexOf 失效，并隔离旧边界之前的报错和待办。
+function activeSegmentRuns(task: Task, run: Run) {
+  const runs = task.runs || [], end = runs.findIndex(r => r.id === run.id);
+  if (end < 0) throw new Error('续接轮次不存在于当前任务记录中');
+  let start = 0;
+  for (let i = 0; i <= end; i++) if (runs[i].continuation || runs[i].planRunId || runs[i].mode === 'review') start = i;
+  const selected = runs.slice(start, end + 1);
+  return { runs: runs.slice(0, end + 1), allRuns: runs, start, selected, ids: new Set(selected.map(r => r.id)) };
+}
 export function captureContinuation(task: Task, run: Run, reason: StopReason): ContinuationCheckpoint {
-  const runs = (task.runs || []).slice(0, (task.runs || []).indexOf(run) + 1);
+  const { runs, start, ids } = activeSegmentRuns(task, run);
   const files = new Map<string, ContinuationCheckpoint['files'][number]>();
   for (const round of runs) for (const change of round.changes) {
     files.delete(change.path);
@@ -18,17 +27,15 @@ export function captureContinuation(task: Task, run: Run, reason: StopReason): C
   }
   for (const ref of run.references) if (!files.has(ref.path)) files.set(ref.path, { path: ref.path, state: 'referenced', version: ref.version });
   const commands = runs.flatMap(r => r.commands || []);
-  const issues = task.events.filter(e => e.kind === 'error' || (e.toolPhase === 'result' && /用户拒绝了该命令|无完整结果|未执行：/.test(e.text))).map(e => excerpt(e.text, 400));
-  const notes = [...new Set(task.events.filter(e => e.role === 'assistant').flatMap(e => e.text.split('\n').filter(line => /计划|待办|待验收|剩余|下一步|未完成|TODO/i.test(line))).map(line => excerpt(line, 400)))];
+  const segmentEvents = task.events.filter(e => e.runId ? ids.has(e.runId) : start === 0);
+  const issues = segmentEvents.filter(e => e.kind === 'error' || (e.toolPhase === 'result' && /用户拒绝了该命令|无完整结果|未执行：/.test(e.text))).map(e => excerpt(e.text, 400));
+  const notes = [...new Set(segmentEvents.filter(e => e.role === 'assistant').flatMap(e => e.text.split('\n').filter(line => /计划|待办|待验收|剩余|下一步|未完成|TODO/i.test(line))).map(line => excerpt(line, 400)))];
   return { version: 1, runId: run.id, mode: run.mode, at: run.endedAt || run.createdAt, reason, step: run.progress?.step,
     files: [...files.values()].slice(-24), commands: commands.slice(-8).map(c => ({ id: c.id, background: c.background, command: excerpt(c.command, 400), status: c.status, exitCode: c.exitCode, timedOut: c.timedOut })),
     issues: issues.slice(-8), notes: notes.slice(-6), omitted: { files: Math.max(0, files.size - 24), commands: Math.max(0, commands.length - 8), issues: Math.max(0, issues.length - 8), notes: Math.max(0, notes.length - 6) } };
 }
 export function continuationRequests(task: Task, run: Run) {
-  const runs = task.runs || [], end = runs.indexOf(run);
-  let start = 0;
-  for (let i = 0; i <= end; i++) if (runs[i].continuation || runs[i].planRunId || runs[i].mode === 'review') start = i;
-  const selected = runs.slice(start, end + 1), ids = new Set(selected.map(r => r.id));
+  const { allRuns: runs, start, selected, ids } = activeSegmentRuns(task, run);
   const requests = task.events.filter(e => e.role === 'user' && (e.runId ? ids.has(e.runId) : start === 0)).map(e => e.text);
   for (const round of selected) if (!requests.includes(round.input)) requests.push(round.input);
   // A confirmed plan remains part of the goal when execution resumes.

@@ -63,3 +63,21 @@ test('restart persists a handoff without automatic continuation and keeps large 
     for (const source of ['src/main.tsx', 'src/continuation-dialog.tsx']) parse(await fs.readFile(source, 'utf8'), { sourceType: 'module', plugins: ['typescript', 'jsx'] });
   } finally { store.close(); await fs.rm(root, { recursive: true, force: true }); }
 });
+
+test('continuation locates cloned run by id and excludes issues/notes from before continuation boundary', () => {
+  const t = task();
+  const second = { ...t.runs![0], id: 'run-2', input: '新续接任务', continuation: { runId: 'run', version: 'a'.repeat(64), files: [] } };
+  t.runs!.push(second);
+  t.events.push(
+    { id: 'old-err', kind: 'error', text: '旧轮次已过期的报错', at: 2, runId: 'run' },
+    { id: 'old-note', kind: 'message', role: 'assistant', text: 'TODO: 旧轮次待办', at: 3, runId: 'run' },
+    { id: 'new-err', kind: 'error', text: '本轮新报错', at: 4, runId: 'run-2' },
+    { id: 'new-note', kind: 'message', role: 'assistant', text: '剩余事项：本轮待办', at: 5, runId: 'run-2' },
+  );
+  const cloned = structuredClone(second);
+  const checkpoint = captureContinuation(t, cloned, 'steps');
+  assert.deepEqual(checkpoint.issues, ['本轮新报错']);
+  assert.deepEqual(checkpoint.notes, ['剩余事项：本轮待办']);
+  assert.deepEqual(continuationRequests(t, cloned), ['新续接任务']);
+  assert.throws(() => captureContinuation(t, { ...cloned, id: 'missing-run' }, 'steps'), /不存在/);
+});

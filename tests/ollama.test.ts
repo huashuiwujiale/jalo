@@ -145,3 +145,19 @@ test('Ollama tool calls retain individual command approval and denied commands n
     assert.ok(bodies[2].messages.some((m: any) => m.role === 'tool' && m.tool_name === 'run_command' && m.content.includes('用户拒绝')));
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
+
+test('Ollama tolerates malformed historical tool call arguments when switching providers', async () => {
+  const bodies: any[] = [];
+  const p = new OllamaProvider(config, (async (_url, options) => {
+    bodies.push(JSON.parse(String(options?.body)));
+    return stream([done({ content: '已恢复' })]);
+  }) as typeof fetch);
+  const history: Message[] = [
+    { role: 'user', content: '继续' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'bad-1', type: 'function', function: { name: 'read_file', arguments: '{not valid json' } }] },
+    { role: 'tool', tool_call_id: 'bad-1', content: '工具未成功：参数无效' },
+  ];
+  const res = await p.generate(history, [], new AbortController().signal, () => {});
+  assert.equal(res.message.content, '已恢复');
+  assert.deepEqual(bodies[0].messages[1].tool_calls[0].function.arguments, { _raw: '{not valid json' });
+});

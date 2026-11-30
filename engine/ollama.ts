@@ -4,6 +4,13 @@ import type { LocalModel, Message, ToolCall } from '../shared/types';
 import { HttpModelProvider, type Completion, type ModelProvider, type ToolDefinition } from './provider';
 
 const positive = (value: unknown): value is number => Number.isInteger(value) && Number(value) > 0;
+function parseToolArguments(raw: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+  } catch { /* 非法历史参数降级为原始文本包装，避免跨模型续聊时解析崩溃。 */ }
+  return { _raw: raw };
+}
 
 /** Ollama's native API keeps num_ctx explicit and returns complete tool arguments as objects. */
 export class OllamaProvider extends HttpModelProvider implements ModelProvider {
@@ -54,7 +61,7 @@ export class OllamaProvider extends HttpModelProvider implements ModelProvider {
     const history = modelMessages(messages).map(m => ({
       role: m.role, content: m.content || '',
       ...(m.role === 'tool' ? { tool_name: names.get(m.tool_call_id!) } : {}),
-      ...(m.tool_calls ? { tool_calls: m.tool_calls.map(c => ({ type: 'function', function: { name: c.function.name, arguments: JSON.parse(c.function.arguments) } })) } : {}),
+      ...(m.tool_calls ? { tool_calls: m.tool_calls.map(c => ({ type: 'function', function: { name: c.function.name, arguments: parseToolArguments(c.function.arguments) } })) } : {}),
     }));
     const response = await this.request('/api/chat', {
       model: this.settings.model, messages: history,
