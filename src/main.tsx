@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ArrowUp, ArrowRight, Check, ChevronDown, ChevronRight, Code2, Cpu, FileCode2, Folder, FolderPlus, GitBranch, HardDrive, LoaderCircle, Plus, RefreshCw, Settings2, ShieldCheck, Square, Terminal, X } from 'lucide-react';
+import { ArrowUp, ArrowRight, ChevronDown, ChevronRight, Code2, Cpu, FileCode2, Folder, FolderPlus, GitBranch, LoaderCircle, Plus, Settings2, ShieldCheck, Square, Terminal, X } from 'lucide-react';
 import { FilePicker, RunPanel, RunResult, modeLabels } from './reliability';
-import type { Mode, FileReference, Api, LocalModel, Settings, Snapshot, TaskSummary, Project, GitReview } from '../shared/types';
+import type { Mode, FileReference, Api, Snapshot, TaskSummary, Project, GitReview } from '../shared/types';
 import { busyStatuses, defaults } from '../shared/types';
-import { changeModelService, modelServiceKey, modelServiceName } from '../shared/model-service';
+import { modelServiceKey, modelServiceName } from '../shared/model-service';
 import './style.css';
 import { ContinuationDialog } from './continuation-dialog';
 import { GitPanel } from './git-panel';
@@ -18,15 +18,14 @@ import { ContextMeter } from './context-usage';
 import { MentionInput } from './mention-input';
 import { referenceName } from './mentions';
 import { TaskHistory, RemoveProjectDialog } from './task-history';
-import { AppMaintenance } from './app-maintenance';
-import { ModelEvaluation } from './model-evaluation';
+import { ApprovalCard } from './approval-card';
+import { SettingsDialog } from './settings-dialog';
 import { emptySession, emptyView, rememberView, restoreView, viewKey, type SessionView } from '../shared/session';
 import { capturePosition, restorePosition, rememberExpanded } from './session-scroll';
 import { useEventHistory } from './event-history';
 import { HistoryControls, PlanActions } from './history-controls';
 import { ViewSaver } from './view-saver';
 import { ModelSelector, type ModelValidation } from './model-selector';
-import { ProviderSelector } from './provider-selector';
 declare global { interface Window { localCode: Api } }
 const statusText: Record<TaskSummary['status'], string> = { queued: '排队中', running: '执行中', waiting: '等待确认', completed: '本轮结束', failed: '执行失败', cancelled: '已停止', interrupted: '已中断' };
 const api = window.localCode;
@@ -248,11 +247,26 @@ function App() {
   };
   const chooseTask = (t: TaskSummary) => { if(sending || t.id===taskId)return; const next = { ...state, tasks: [t, ...state.tasks.filter(old => old.id !== t.id)] }; setState(next); openView(restoreView(sessions.current,next,{projectId:t.projectId,taskId:t.id})); };
   const newTask = () => { if(sending || !taskId)return;openView(restoreView(sessions.current,state,{projectId,taskId:''})); };
+  const newTaskRef = useRef(newTask);
+  newTaskRef.current = newTask;
+  const modalOpenRef = useRef(false);
+  modalOpenRef.current = !!(picker || continuationOpen || settingsOpen || removingProject);
+  // 绑定 ⌘N 全局新建任务快捷键（有模态弹窗打开时忽略）。
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'n' && !modalOpenRef.current) {
+        event.preventDefault();
+        newTaskRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
   if(!sessionReady)return <div className="session-loading" role="status">{error || '正在恢复本地会话…'}{error && <button onClick={()=>window.location.reload()}>重试</button>}</div>;
   return <div className="app-shell">
     <aside className="sidebar">
       <div className="traffic-space"/><div className="brand"><span className="brand-mark"><Code2 size={19}/></span><span>Jalo<span className="brand-label">本地编程助手</span></span></div>
-      <button className="new-task" disabled={sending} onClick={newTask}><Plus size={17}/>新建任务<span className="keycap">N</span></button>
+      <button className="new-task" disabled={sending} onClick={newTask}><Plus size={17}/>新建任务<span className="keycap">⌘N</span></button>
       <div className="section-label">工作空间<button title="添加项目" onClick={addProject}><FolderPlus size={15}/></button></div>
       <div className="projects">{state.projects.map(p => <div className="project-row" key={p.id}><button className={`project-item ${p.id === projectId ? 'selected' : ''}`} title={p.path} disabled={sending} onClick={() => chooseProject(p.id)}><Folder size={16}/><span>{p.name}</span>{p.id === projectId && <span className="selected-dot"/>}</button><button className="remove-project" title="移除项目（保留文件和历史）" aria-label={`移除项目：${p.name}`} disabled={sending || state.tasks.some(t => t.projectId === p.id && busyStatuses.includes(t.status))} onClick={() => setRemovingProject(p)}><X size={13}/></button></div>)}{!state.projects.length && <button className="empty-project" onClick={addProject}><FolderPlus size={17}/>添加第一个项目</button>}</div>
       <TaskHistory key={projectId} catalogVersion={state.catalogVersion} tasks={state.tasks} projectId={projectId} taskId={taskId} choose={chooseTask} disabled={sending} fail={fail}/>
@@ -289,7 +303,7 @@ function App() {
         {task && <TaskProgress task={task}/>}
         <ContextMeter usage={run?.contextUsage}/>
         {task && !isBusy && <button className="continuation-action" disabled={sending || composerLocked || !!task.archivedAt || !!evaluating || !task.currentRunId} onClick={() => setContinuationOpen(true)}>从最新轮次整理上下文并续接</button>}
-        {task?.approval && <div className="approval"><div><ShieldCheck size={17}/><strong>需要确认终端命令</strong><span>{task.approval.background ? '后台 · 最长 24 小时' : `${task.approval.timeout}s 超时`}{task.approval.tty ? ' · 交互终端' : ''}</span></div><pre>{task.approval.command}</pre><small>工作目录：{task.approval.cwd}<br/>命令以你的系统用户权限运行。</small><footer><button onClick={() => api.approve(task.id, task.approval!.id, false).catch(fail)}>拒绝</button><button className="primary" onClick={() => api.approve(task.id, task.approval!.id, true).catch(fail)}>允许执行<ArrowRight size={14}/></button></footer></div>}
+        {task?.approval && <ApprovalCard approval={task.approval} onDecision={allow => api.approve(task.id, task.approval!.id, allow).catch(fail)}/>}
         <div className="mode-controls"><label>任务模式 <select aria-label="任务模式" value={mode} disabled={sending || composerLocked || isBusy} onChange={e => { setMode(e.target.value as Mode); setGitReview(undefined); }}>{Object.entries(modeLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><button disabled={!project || sending || referencePending || isBusy || composerLocked || references.length >= 8} onClick={() => setPicker({})}>@ 引用文件</button><small>{mode === 'execute' ? '项目内自动写入，支持安全回退' : mode === 'plan' ? '只读分析，确认计划后执行' : reviewTarget ? `只读审查 Git 差异：${reviewTarget.path}` : '只审查右侧选定轮次，禁止自动修复'}</small>{reviewTarget && <button onClick={() => { setGitReview(undefined); setMode('execute'); }} disabled={sending || isBusy}>取消 Git 审查</button>}</div>
         {!!references.length && <div className="reference-chips">{references.map((r, i) => <span className={r.projectId !== projectId ? 'invalid' : ''} key={i} title={`${state.projects.find(p => p.id === r.projectId)?.path}/${r.path}`}><button disabled={r.projectId !== projectId || sending} onClick={() => setPicker({ path: r.path })}><FileCode2 size={13}/><span className="reference-name">{referenceName(r.path)}</span>{r.scope === 'file' ? ' · 整个文件' : `:${r.startLine}–${r.endLine}`}{r.projectId !== projectId ? '（项目已切换，引用失效）' : ''}</button><button disabled={sending} aria-label="移除引用" onClick={() => setReferences(references.filter((_, j) => j !== i))}>×</button></span>)}</div>}
         <div className={`composer ${composerLocked ? 'busy' : ''}`}><MentionInput key={`${projectId}:${taskId}`} api={api} project={project} placeholder={task?.archivedAt ? '恢复任务后可继续对话' : isBusy ? '补充文字要求：排队发送或调整当前任务…' : '描述任务，输入 @ 引用文件…'} value={prompt} references={references} disabled={composerLocked || sending} canAdd={!isBusy && references.length < 8} onChange={setPrompt} onChoose={ref=>setReferences(old=>[...old.filter(r=>!(r.projectId===ref.projectId && r.path===ref.path)),ref].slice(0,8))} onPending={setReferencePending} submit={()=>void submit()}/><div className="composer-toolbar"><label className="composer-project" title={project?.path || '选择任务所在项目'}><Folder size={13}/><select aria-label="切换任务项目" value={projectId} disabled={sending || !state.projects.length} onChange={e => chooseProject(e.target.value)}>
@@ -306,40 +320,10 @@ function App() {
     {error && <div className="toast" role="alert"><span>{error}</span><button aria-label="关闭提示" onClick={() => setError('')}><X size={16}/></button></div>}
     {picker && project && <FilePicker key={project.id} project={project} initialPath={picker.path} initialLine={picker.line} initialReference={references.find(r=>r.projectId===project.id && r.path===picker.path)} close={() => setPicker(undefined)} choose={ref => { setReferences(old => [...old.filter(r => !(r.projectId === ref.projectId && r.path === ref.path)), ref].slice(0, 8)); setPicker(undefined); }}/>}
     {continuationOpen && task && <ContinuationDialog key={task.id} api={api} taskId={task.id} extraGoal={prompt} model={effectiveModel} thinking={requestThinking} close={() => setContinuationOpen(false)} resumed={() => { setContinuationOpen(false); setPrompt(''); setReferences([]); setGitReview(undefined); setRunId(''); setMode(task.mode || 'execute'); }}/>}
-    {settingsOpen && <SettingsDialog state={state} close={() => setSettingsOpen(false)} fail={fail}/>}
+    {settingsOpen && <SettingsDialog api={api} state={state} close={() => setSettingsOpen(false)} fail={fail}/>}
     {removingProject && <RemoveProjectDialog project={removingProject} close={() => setRemovingProject(undefined)} fail={fail} removed={() => {
       if (removingProject.id === projectId) { const remaining={...state,projects:state.projects.filter(p=>p.id!==projectId)};openView(restoreView(sessions.current,remaining,{projectId:'',taskId:''})); }
     }}/>}
   </div>;
-}
-
-function SettingsDialog({ state, close, fail }: { state: Snapshot; close: () => void; fail: (e: unknown) => void }) {
-  const [draft, setDraft] = useState<Settings>(state.settings);
-  const catalogGeneration = useRef(0);
-  const connectionChanged = () => { catalogGeneration.current++; setModels([]); setConnected(false); setFeedback(''); };
-  const [models, setModels] = useState<LocalModel[]>([]);
-  const [working, setWorking] = useState(false);
-  const [connected, setConnected] = useState(false);
-  const [feedback, setFeedback] = useState('');
-  const tasksBusy = state.tasks.some(t => busyStatuses.includes(t.status));
-  const locked = tasksBusy || !!state.evaluations?.some(r => r.status === 'running');
-  const field = (key: keyof Settings, value: string | number) => setDraft(s => ({ ...s, [key]: value }));
-  const perform = async (fn: () => Promise<void>) => { catalogGeneration.current++; setWorking(true); setFeedback(''); try { await fn(); } catch (e) { setConnected(false); fail(e); } finally { setWorking(false); } };
-  useEffect(() => { const generation = ++catalogGeneration.current; api.models().then(m => { if (generation === catalogGeneration.current) { setModels(m); setConnected(true); } }).catch(() => {}); return () => { catalogGeneration.current++; }; }, []);
-  return <div className="modal-backdrop" onClick={e => { if (e.target === e.currentTarget && !working) close(); }}><section className="settings-modal" role="dialog" aria-modal="true" aria-label="模型与设置"><header><div><span className="settings-icon"><Cpu size={22}/></span><div><h2>模型与设置</h2><p>你的模型，你的工作环境。</p></div></div><button aria-label="关闭设置" disabled={working} onClick={close}><X size={19}/></button></header>
-    {locked && <div className="locked-note">任务或模型实测期间，模型与配置已锁定。请先完成或停止运行。</div>}
-    <div className="settings-body"><AppMaintenance api={api}/><div className="settings-section-heading"><span>连接 {modelServiceName(draft)}</span><small className={connected ? 'connected' : ''}><i className={connected ? 'green-dot' : 'gray-dot'}/>{connected ? '服务可达' : '尚未连接'}</small></div>
-      <fieldset disabled={locked || working}><ProviderSelector value={draft.provider || 'lmstudio'} disabled={locked || working} onChange={provider => { setDraft(changeModelService(draft, provider)); connectionChanged(); }}/><label>服务地址<input value={draft.baseUrl} placeholder={draft.provider === 'ollama' ? 'http://127.0.0.1:11434' : 'http://127.0.0.1:1234'} onChange={e => { field('baseUrl', e.target.value); connectionChanged(); }}/></label><label>访问令牌 <small>可选，使用系统加密存储</small><input type="password" autoComplete="off" value={draft.token} placeholder="未启用认证时留空" onChange={e => { field('token', e.target.value); connectionChanged(); }}/></label><button className="outline connect-button" onClick={() => perform(async () => { await api.saveSettings(draft); const m = await api.models(); setModels(m); setConnected(true); setFeedback(`连接成功，发现 ${m.length} 个语言模型`); })}><RefreshCw size={14} className={working ? 'spin' : ''}/>保存并检测连接</button></fieldset>
-      <div className="settings-section-heading"><span>本地模型</span><small>{models.length} 个可用</small></div>
-      <fieldset disabled={locked || working}><label>默认模型<select value={draft.model} onChange={e => field('model', e.target.value)}><option value="">选择一个模型</option>{draft.model && !models.some(m => m.key === draft.model) && <option value={draft.model}>{draft.model}</option>}{models.map(m => <option key={m.key} value={m.key} disabled={m.toolUse === false}>{m.name}</option>)}</select></label></fieldset>
-      <div className="models-list">{models.map(m => <div key={m.key} className="model-row"><span className="model-icon"><HardDrive size={17}/></span><div><strong>{m.name}</strong><small>{(m.size / 1024 ** 3).toFixed(1)} GB · {m.toolUse === false ? '不支持工具调用' : m.toolUse ? '支持工具调用' : '工具能力待检测'} · {m.instances.length ? '已加载' : '未加载'}</small></div><div className="model-actions">{m.instances.length ? m.instances.map(i => <button key={i.id} disabled={locked || working || !connected} title={i.id} onClick={() => perform(async () => { await api.unloadModel(i.id); setModels(await api.models()); })}>卸载</button>) : <button disabled={locked || working || !connected || m.toolUse === false} onClick={() => perform(async () => { await api.saveSettings(draft); await api.loadModel(m.key); setModels(await api.models()); })}>加载</button>}</div></div>)}{!models.length && <p className="models-empty">在 {modelServiceName(draft)} 中下载支持工具调用的本地模型并启动服务，<br/>然后点击“保存并检测连接”。</p>}</div>
-      <div className="settings-section-heading"><span>运行参数</span><small>模型任务开始后固定</small></div><fieldset className="parameter-grid" disabled={locked || working}>
-        {draft.provider !== 'ollama' && <label>思考模式<select aria-label="思考模式" value={draft.lmStudioReasoning || 'auto'} onChange={e => field('lmStudioReasoning', e.target.value)}><option value="auto">跟随模型默认</option><option value="off">关闭思考</option></select></label>}
-        {([{ key: 'contextLength', label: '上下文长度', min: 4096, max: 262144, step: 1024 }, { key: 'maxTokens', label: '最大输出 Token', min: 128, max: 16384, step: 128 }, { key: 'temperature', label: '温度', min: 0, max: 2, step: 0.1 }, { key: 'maxSteps', label: '最大执行步数', min: 1, max: 100, step: 1 }, { key: 'commandTimeout', label: '命令超时（秒）', min: 1, max: 600, step: 1 }] as const).map(p => <label key={p.key}>{p.label}<input type="number" min={p.min} max={p.max} step={p.step} value={draft[p.key]} onChange={e => field(p.key, Number(e.target.value))}/></label>)}
-      </fieldset><p className="settings-hint">上下文设置用于加载新实例；已加载模型沿用其实际容量。变更后可卸载再加载。执行任务还需容纳工具定义、历史和输出预留，建议从 16384 开始。</p>
-      {draft.provider !== 'ollama' && <p className="settings-hint">关闭思考适用于支持该选项的模型，从下一次任务或实测请求生效，无需重新加载。若模型只返回思考而无正文，可先关闭思考再实测。</p>}
-      <ModelEvaluation reports={state.evaluations || []} api={api} disabled={tasksBusy || working} model={draft.model} start={async () => { await api.saveSettings(draft); await api.startEvaluation(); }} fail={fail}/>
-    </div><footer><span>{feedback || '配置和任务记录保存在这台 Mac 上'}</span><button className="primary" disabled={locked || working} onClick={() => perform(async () => { await api.saveSettings(draft); close(); })}>{working ? <LoaderCircle size={15} className="spin"/> : <Check size={15}/>}保存设置</button></footer>
-  </section></div>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);
