@@ -40,18 +40,19 @@ export class TaskRunner {
     let totalEmptyRetries = 0;
     let evidenceRetries = 0;
     let compactions = 0;
-    const prepareContext = () => {
+    const prepareContext = (extra?: Message) => {
+      const input = extra ? [...messages, extra] : messages;
       try {
-        const context = compactContext(messages, definitions, this.settings.contextLength, this.settings.maxTokens);
-        messages = context.messages;
+        const context = compactContext(input, definitions, this.settings.contextLength, this.settings.maxTokens);
         if (context.compacted) {
           compactions++;
+          messages = extra ? context.messages.slice(0, -1) : context.messages;
           this.notice('已压缩较早执行记录：完整保留用户要求，分别记录工具结果、失败原因和待办线索；编辑前需重新读取。');
-          this.emit({type:'messages',messages});
+          this.emit({ type: 'messages', messages });
         }
-        this.emit({type:'context',usage:{...context.usage,compactions}});
+        this.emit({ type: 'context', usage: { ...context.usage, compactions } });
       } catch (error) {
-        this.emit({type:'context',usage:{...contextUsage(messages, definitions, this.settings.contextLength, this.settings.maxTokens),compactions}});
+        this.emit({ type: 'context', usage: { ...contextUsage(input, definitions, this.settings.contextLength, this.settings.maxTokens), compactions } });
         throw error;
       }
     };
@@ -70,10 +71,11 @@ export class TaskRunner {
         try { valid = response.finishReason !== 'length' && response.message.tool_calls?.length === 1 && call?.function.name === 'capability_check' && JSON.parse(call.function.arguments).ok === true; } catch {}
         if (!valid) throw new Error('该模型未通过结构化工具调用检测。请选择支持工具调用的模型，并检查 LM Studio 聊天模板。');
       }
+      let retryPrompt: string | undefined;
       for (let step = 0; step < this.settings.maxSteps; step++) {
         this.progress('preparing', step + 1);
         this.signal.throwIfAborted();
-        prepareContext();
+        prepareContext(retryPrompt ? { role: 'user', content: retryPrompt } : undefined);
         this.notice(`执行步骤 ${step + 1} / ${this.settings.maxSteps}`);
         let completion: Completion;
         let emptyRetries = 0;
@@ -82,20 +84,22 @@ export class TaskRunner {
           this.progress('waiting_model', step + 1);
           let generating = false;
           const activity = () => { if (!generating) { generating = true; this.progress('generating', step + 1); } };
-          completion = await this.provider.generate(messages, definitions, this.signal, text => { activity(); this.emit({ type: 'delta', text }); }, undefined, activity);
+          // 重试提示仅作为本次请求的临时尾部消息附带，不修改 messages[0]，以保护本地模型前缀 KV-Cache 并不污染后续步骤。
+          const requestMessages = retryPrompt ? [...messages, { role: 'user' as const, content: retryPrompt }] : messages;
+          completion = await this.provider.generate(requestMessages, definitions, this.signal, text => { activity(); this.emit({ type: 'delta', text }); }, undefined, activity);
           this.signal.throwIfAborted();
           if (completion.finishReason === 'length') throw new RunLimitError('output', '模型输出达到上限，本轮工具未执行。请增大最大输出或缩小任务后继续。');
           if (!['stop', 'tool_calls'].includes(completion.finishReason)) throw new Error(`模型未正常完成本轮响应：${completion.finishReason}`);
-          if (completion.message.tool_calls?.length || completion.message.content?.trim()) break;
+          if (completion.message.tool_calls?.length || completion.message.content?.trim()) { retryPrompt = undefined; break; }
           const reason = completion.reasoningCharacters ? '只返回了思考内容，没有最终回复或结构化工具调用' : '没有返回正文或结构化工具调用';
           if (completion.finishReason !== 'stop' || emptyRetries >= 1 || totalEmptyRetries >= 3) {
             throw new Error(`模型 ${this.settings.model || '当前模型'} ${reason}（结束原因：${completion.finishReason}）。${emptyRetries ? '一次空回复重试后仍无法继续。' : totalEmptyRetries >= 3 ? '本轮已达到 3 次空回复恢复上限。' : ''}本次空回复未执行工具；此前已完成的修改仍保留。请新建任务缩短历史，或切换模型后继续。`);
           }
           emptyRetries++; totalEmptyRetries++;
           this.notice(`模型${reason}，正在重试一次；不会重放已执行的工具。`);
-          // Keep tool results and the latest request; do not restart the task or replay tools.
-          messages = messages.map(m => m.role === 'system' && !m.content?.includes('恢复提示：上一次生成没有有效回复。') ? { ...m, content: `${m.content}\n恢复提示：上一次生成没有有效回复。请响应最后一条用户要求；需要操作时返回结构化工具调用，否则给出明确文字说明，不要返回空白。已执行操作以工具结果为准。` } : m);
-          prepareContext();
+          // 保留历史工具结果与最新用户要求，不重放已执行操作，仅在尾部附带临时恢复提示。
+          retryPrompt = '恢复提示：上一次生成没有有效回复。请响应最后一条用户要求；需要操作时返回结构化工具调用，否则给出明确文字说明，不要返回空白。已执行操作以工具结果为准。';
+          prepareContext({ role: 'user', content: retryPrompt });
         }
         const assistant = modelMessages([completion.message])[0];
         const calls = assistant.tool_calls || [], steering = this.takeFollowups();
@@ -103,15 +107,14 @@ export class TaskRunner {
           const evidence = this.tools.evidence();
           const unsupported = unsupportedCompletion(assistant.content || '', evidence, this.tools.mode());
           if (unsupported) {
-            // Do not persist fabricated source/results as model context. This visible
-            // message also replaces the provisional streaming text in the renderer.
+            // 不把伪造的源码或执行结果写入模型历史；可见提示用于替代前端临时流式文本。
             this.emit({ type: 'event', event: { id: randomUUID(), at: Date.now(), kind: 'message', role: 'assistant', text: `执行核验未通过：${unsupported}正文中的工具描述没有被执行。` } });
             if (evidenceRetries++ >= 1) throw new Error(`未完成实际执行：${unsupported}纠正一次后仍缺少执行依据，不能标记为修改成功。请检查右侧实际差异。`);
             this.notice('正在纠正一次：要求返回真实工具调用，或如实说明未修改原因。');
             const guidance = this.tools.mode() === 'execute'
               ? '若用户要求实际操作，请使用结构化工具调用；若只是解释，请明确说明未执行。不得在正文中模拟工具及结果。'
               : '当前为只读模式，禁止修改文件或伪造工具执行结果，请仅基于实际读取与差异如实回复。';
-            messages = messages.map(m => m.role === 'system' ? { ...m, content: `${m.content}\n执行核验：${unsupported}上一条普通回复已被丢弃，不可作为文件内容或执行证据。${guidance}` } : m);
+            retryPrompt = `执行核验：${unsupported}上一条普通回复已被丢弃，不可作为文件内容或执行证据。${guidance}`;
             continue;
           }
         }

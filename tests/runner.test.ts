@@ -254,15 +254,29 @@ test('step and output limits expose explicit continuation reasons without repeat
   finally { await y.cleanup(); }
 });
 
-test('empty recovery remains bounded across steps and does not duplicate recovery instructions', async () => {
-  const x = await run([probe(),empty(),call('list_directory',{}),empty(),call('list_directory',{}),empty(),call('list_directory',{}),empty(),stop()]);
+test('empty recovery remains bounded across steps and preserves system prompt prefix', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'jalo-empty-retry-'));
   try {
-    assert.equal((x.events.at(-1) as any).status,'failed');
-    assert.match((x.events.at(-1) as any).error,/3 次空回复恢复上限/);
-    assert.equal(x.events.filter(e=>e.type==='event' && e.event.toolPhase==='call').length,3);
-    const history=x.events.filter(e=>e.type==='messages').at(-1);
-    assert.equal(history?.type==='messages' && history.messages[0].content?.split('恢复提示：').length,2);
-  } finally { await x.cleanup(); }
+    const requests: Message[][] = [];
+    const responses = [probe(), empty(), call('list_directory', {}), empty(), call('list_directory', {}), empty(), call('list_directory', {}), empty(), stop()];
+    const signal = new AbortController(), events: EngineEvent[] = [];
+    const emit = (e: EngineEvent) => events.push(e);
+    const tools = new ToolRegistry({ root, backupDir: path.join(root, '.backups'), signal: signal.signal, timeout: 1, emit, approve: async () => false });
+    const provider: ModelProvider = {
+      async list() { return []; }, async load() { return 'm'; }, async unload() {},
+      async generate(messages) { requests.push(structuredClone(messages)); return responses.shift()!; },
+    };
+    await new TaskRunner(provider, tools, { ...defaults, maxSteps: 10 }, emit, signal.signal).run({ messages: [{ role: 'user', content: '测试恢复' }] });
+    assert.equal((events.at(-1) as any).status, 'failed');
+    assert.match((events.at(-1) as any).error, /3 次空回复恢复上限/);
+    assert.equal(events.filter(e => e.type === 'event' && e.event.toolPhase === 'call').length, 3);
+    // 重试提示仅作为尾部临时 user 消息发送，绝不修改 messages[0] 破坏 KV-Cache
+    assert.match(requests[2].at(-1)?.content || '', /恢复提示：/);
+    assert.ok(!requests[3].some(m => m.content?.includes('恢复提示：')));
+    const history = events.filter(e => e.type === 'messages').at(-1);
+    assert.equal(history?.type === 'messages' && !history.messages[0].content?.includes('恢复提示：'), true);
+    assert.equal(history?.type === 'messages' && !history.messages.some(m => m.content?.includes('恢复提示：')), true);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 
 
@@ -300,7 +314,8 @@ test('review mode allows objective diff descriptions while still rejecting first
     assert.equal((ok.events.at(-1) as any).status, 'completed');
     const firstPerson = await runMode([probe(), textReply('我已为你修改了 a.txt'), textReply('我已为你修改了 a.txt')]);
     assert.equal((firstPerson.events.at(-1) as any).status, 'failed');
-    assert.match(firstPerson.requests.at(-1)?.[0].content || '', /只读模式/);
+    assert.match(firstPerson.requests.at(-1)?.at(-1)?.content || '', /只读模式/);
+    assert.ok(!firstPerson.requests.at(-1)?.[0].content?.includes('执行核验：'));
     const fakeStatus = await run([probe(), textReply('工具: command_status：运行中'), textReply('工具: command_status：运行中')]);
     try {
       assert.equal((fakeStatus.events.at(-1) as any).status, 'failed');

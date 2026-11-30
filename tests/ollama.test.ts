@@ -161,3 +161,10 @@ test('Ollama tolerates malformed historical tool call arguments when switching p
   assert.equal(res.message.content, '已恢复');
   assert.deepEqual(bodies[0].messages[1].tool_calls[0].function.arguments, { _raw: '{not valid json' });
 });
+
+test('Ollama stream idle timeout cancels stalled streams cleanly', async () => {
+  const stalled = new OllamaProvider(config, (async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode(JSON.stringify({ message: { content: '开始' } }) + '\n')); }
+  }))) as typeof fetch, 40);
+  await assert.rejects(stalled.generate([], [], new AbortController().signal, () => {}), /Ollama 响应流超时/);
+});

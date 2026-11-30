@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { ToolRegistry } from '../engine/tools';
+import { definitions, ToolRegistry } from '../engine/tools';
 import type { EngineEvent } from '../shared/types';
 
 test('delete an indented Vue button by read line numbers, keeping its neighbour and backup', async () => {
@@ -223,4 +223,9 @@ test('spawn error rejects immediately without hanging and emits interrupted comm
     assert.ok(record?.type === 'command');
     assert.equal(record.command.status, 'interrupted');
   } finally { await fs.rm(home, { recursive: true, force: true }); }
+});
+test('tool schema definitions omit $schema and propertyNames metadata noise', () => {
+  const serialized = JSON.stringify(definitions);
+  assert.ok(!serialized.includes('"$schema"'));
+  assert.ok(!serialized.includes('"propertyNames"'));
 });

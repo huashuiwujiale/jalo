@@ -101,3 +101,23 @@ test('automatic thinking does not add a request override unless the global defau
     assert.equal(Object.hasOwn(body,'reasoning_effort'),false);
   }
 });
+
+test('stream idle timeout aborts stalled streams while active chunking resets the timer', async () => {
+  const active = new LMStudioProvider(defaults, (async () => new Response(new ReadableStream({
+    async start(controller) {
+      for (const part of [frame({ content: 'a' }), frame({ content: 'b' }), frame({}, 'stop'), 'data: [DONE]\n\n']) {
+        await new Promise(r => setTimeout(r, 25));
+        controller.enqueue(new TextEncoder().encode(part));
+      }
+      controller.close();
+    },
+  }))) as typeof fetch, 60);
+  let out = '';
+  await active.generate([], [], new AbortController().signal, d => out += d);
+  assert.equal(out, 'ab');
+
+  const stalled = new LMStudioProvider(defaults, (async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode(frame({ content: 'half' }))); }
+  }))) as typeof fetch, 40);
+  await assert.rejects(stalled.generate([], [], new AbortController().signal, () => {}), /响应流超时/);
+});

@@ -68,10 +68,8 @@ export class OllamaProvider extends HttpModelProvider implements ModelProvider {
       tools: forceTool ? tools.filter(t => t.function.name === forceTool) : tools,
       stream: true, keep_alive: '5m',
       options: { num_ctx: this.settings.contextLength, num_predict: this.settings.maxTokens, temperature: this.settings.temperature },
-    }, signal, 300000);
-    if (!response.body) throw new Error('模型没有返回响应流');
-    const reader = response.body.getReader(), decoder = new TextDecoder();
-    let buffer = '', content = '', received = 0, done = false, finishReason = '', reasoningCharacters = 0, reportedActivity = false;
+    }, signal, 300000, true);
+    let buffer = '', content = '', done = false, finishReason = '', reasoningCharacters = 0, reportedActivity = false;
     const calls: ToolCall[] = [];
     const consume = (line: string) => {
       if (!line.trim()) return;
@@ -95,24 +93,15 @@ export class OllamaProvider extends HttpModelProvider implements ModelProvider {
         finishReason = chunk.done_reason || 'stop';
       }
     };
-    try {
-      while (!done) {
-        signal.throwIfAborted();
-        const chunk = await reader.read();
-        if (chunk.done) { buffer += decoder.decode(); break; }
-        received += chunk.value.length;
-        if (received > 2_000_000) throw new Error('模型响应超过大小限制');
-        buffer += decoder.decode(chunk.value, { stream: true });
-        let boundary: number;
-        while (!done && (boundary = buffer.indexOf('\n')) >= 0) { consume(buffer.slice(0, boundary)); buffer = buffer.slice(boundary + 1); }
-      }
+    await this.readStream(response, signal, text => {
+      buffer += text;
+      let boundary: number;
+      while (!done && (boundary = buffer.indexOf('\n')) >= 0) { consume(buffer.slice(0, boundary)); buffer = buffer.slice(boundary + 1); }
+      return done;
+    }, () => {
       if (!done && buffer.trim()) consume(buffer);
-      if (!done) throw new Error('Ollama 模型响应中断，未执行本轮工具调用');
-      return { message: { role: 'assistant', content: content || null, ...(calls.length ? { tool_calls: calls } : {}) }, finishReason: calls.length && finishReason === 'stop' ? 'tool_calls' : finishReason, reasoningCharacters };
-    } catch (error) {
-      if (signal.aborted) throw new Error('任务已停止');
-      if (error instanceof TypeError || error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name)) throw new Error('Ollama 响应流超时或中断，本轮未完成的工具调用没有执行。请检查服务状态后继续。');
-      throw error;
-    } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+    });
+    if (!done) throw new Error('Ollama 模型响应中断，未执行本轮工具调用');
+    return { message: { role: 'assistant', content: content || null, ...(calls.length ? { tool_calls: calls } : {}) }, finishReason: calls.length && finishReason === 'stop' ? 'tool_calls' : finishReason, reasoningCharacters };
   }
 }

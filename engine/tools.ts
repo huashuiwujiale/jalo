@@ -32,8 +32,19 @@ const specs = {
   run_command: { description: '申请用户确认后在指定项目目录执行 zsh 命令。每次执行都需要确认；非系统沙箱。需要交互时设置 tty；开发服务器等长驻命令设置 background，启动后返回会话 ID，使用 command_status 查看状态。后台会话最长 24 小时，应用退出时终止。', schema: z.object({ command: z.string().min(1).max(8000), cwd: relative.default('.'), tty: z.boolean().default(false), background: z.boolean().default(false) }).strict() },
   show_changes: { description: '查看本次会话通过文件工具产生的修改；不包含原有 Git 改动或命令造成的改动。', schema: z.object({}).strict() },
 };
+// 递归剥离 $schema 与 propertyNames 冗余元数据，减小本地模型工具上下文占用并提高兼容性；运行时仍以原 Zod schema 校验。
+function cleanJsonSchema(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(cleanJsonSchema);
+  if (!value || typeof value !== 'object') return value;
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (key === '$schema' || key === 'propertyNames') continue;
+    cleaned[key] = cleanJsonSchema(entry);
+  }
+  return cleaned;
+}
 export const definitions: ToolDefinition[] = Object.entries(specs).map(([name, spec]) => ({
-  type: 'function', function: { name, description: spec.description, parameters: zodToJsonSchema(spec.schema, { $refStrategy: 'none' }) as Record<string, unknown> },
+  type: 'function', function: { name, description: spec.description, parameters: cleanJsonSchema(zodToJsonSchema(spec.schema, { $refStrategy: 'none' })) as Record<string, unknown> },
 }));
 const mutations = new Set(['write_file', 'edit_file', 'replace_lines', 'edit_vue_element', 'run_command']);
 export const toolsForMode = (mode: Mode = 'execute') => definitions.filter(t => mode === 'execute' || !mutations.has(t.function.name));
