@@ -44,8 +44,10 @@ export async function* walkSearchFiles(access: SearchAccess, directory: string, 
   }
 }
 
-type Index = { files: { path: string; lower: string }[]; directories: DirectoryStamp[]; truncated: boolean; builtAt: number;
+type IndexFile = { path: string; lower: string; name: string; ext: string };
+type Index = { files: IndexFile[]; directories: DirectoryStamp[]; truncated: boolean; builtAt: number;
   dirty: boolean; watchers: Map<string, FSWatcher> };
+const pathCollator = new Intl.Collator();
 type Cached = { index?: Index; pending?: Promise<Index>; disposed?: boolean };
 
 function matchesPath(file: string, parts: string[]) {
@@ -104,13 +106,21 @@ export class FileNameIndex {
     const directories = tokens.filter(t => t.startsWith('in:')).map(t => t.slice(3).replace(/\/$/, ''));
     const words = tokens.filter(t => !t.startsWith('ext:') && !t.startsWith('in:'));
     const wordParts = words.map(word => word.split('/').filter(Boolean));
-    const ranked = index.files.filter(file => wordParts.every(parts => matchesPath(file.lower, parts)) &&
-      (!extensions.length || extensions.includes(path.extname(file.lower).slice(1))) &&
-      directories.every(dir => file.lower.startsWith(dir + '/'))).sort((a, b) => {
-        const score = (file: typeof a) => { const name = path.basename(file.lower); return words.reduce((n, word) => n + (name === word ? 0 : name.startsWith(word) ? 1 : name.includes(word) ? 2 : 3), 0); };
-        const partials = (file: typeof a) => words.filter(word => !file.lower.includes(word)).length;
-        return partials(a) - partials(b) || score(a) - score(b) || a.path.localeCompare(b.path);
-      });
+    const extSet = extensions.length ? new Set(extensions) : undefined;
+    const filtered = index.files.filter(file => wordParts.every(parts => matchesPath(file.lower, parts)) &&
+      (!extSet || extSet.has(file.ext)) &&
+      directories.every(dir => file.lower.startsWith(dir + '/')));
+    // index.files 已按字典序预排，无关键字时直接复用原序；有关键字时先预计算评分再排序。
+    const ranked = words.length
+      ? filtered.map((file, order) => {
+          let partials = 0, score = 0;
+          for (const word of words) {
+            if (!file.lower.includes(word)) partials++;
+            score += file.name === word ? 0 : file.name.startsWith(word) ? 1 : file.name.includes(word) ? 2 : 3;
+          }
+          return { file, partials, score, order };
+        }).sort((a, b) => a.partials - b.partials || a.score - b.score || a.order - b.order).map(item => item.file)
+      : filtered;
     let truncated = index.truncated;
     for (const file of ranked) {
       if (paths.length === limit) { truncated = true; break; }
@@ -157,9 +167,12 @@ export class FileNameIndex {
           next.watchers.set(full, watcher);
           watcher.on('error', () => release(next));
         } catch { release(next); }
-      })) files.push({ path: file, lower: file.toLowerCase() });
+      })) {
+        const lower = file.toLowerCase();
+        files.push({ path: file, lower, name: path.basename(lower), ext: path.extname(lower).slice(1) });
+      }
     } catch (error) { release(next); throw error; }
-    files.sort((a, b) => a.path.localeCompare(b.path));
+    files.sort((a, b) => pathCollator.compare(a.path, b.path));
     next.truncated = budget.truncated;
     return next;
   }
