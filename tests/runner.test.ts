@@ -281,3 +281,30 @@ test('explicit English write claims still require real file differences', async 
     finally { await x.cleanup(); }
   }
 });
+
+test('review mode allows objective diff descriptions while still rejecting first-person or fabricated tool claims', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'jalo-review-completion-'));
+  try {
+    const runMode = async (responses: Completion[]) => {
+      const signal = new AbortController(), events: EngineEvent[] = [], requests: Message[][] = [];
+      const emit = (e: EngineEvent) => events.push(e);
+      const tools = new ToolRegistry({ root, backupDir: path.join(root, '.backups'), mode: 'review', signal: signal.signal, timeout: 1, emit, approve: async () => false });
+      const provider: ModelProvider = {
+        async list() { return []; }, async load() { return 'm'; }, async unload() {},
+        async generate(messages) { requests.push(structuredClone(messages)); return responses.shift()!; },
+      };
+      await new TaskRunner(provider, tools, defaults, emit, signal.signal).run({ messages: [{ role: 'user', content: '审查差异' }] });
+      return { events, requests };
+    };
+    const ok = await runMode([probe(), textReply('该提交已删除空值校验，文件已更新但缺少错误处理。')]);
+    assert.equal((ok.events.at(-1) as any).status, 'completed');
+    const firstPerson = await runMode([probe(), textReply('我已为你修改了 a.txt'), textReply('我已为你修改了 a.txt')]);
+    assert.equal((firstPerson.events.at(-1) as any).status, 'failed');
+    assert.match(firstPerson.requests.at(-1)?.[0].content || '', /只读模式/);
+    const fakeStatus = await run([probe(), textReply('工具: command_status：运行中'), textReply('工具: command_status：运行中')]);
+    try {
+      assert.equal((fakeStatus.events.at(-1) as any).status, 'failed');
+      assert.match((fakeStatus.events.at(-1) as any).error, /command_status/);
+    } finally { await fakeStatus.cleanup(); }
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});

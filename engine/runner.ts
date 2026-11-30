@@ -101,14 +101,17 @@ export class TaskRunner {
         const calls = assistant.tool_calls || [], steering = this.takeFollowups();
         if (!calls.length && !steering.length) {
           const evidence = this.tools.evidence();
-          const unsupported = unsupportedCompletion(assistant.content || '', evidence);
+          const unsupported = unsupportedCompletion(assistant.content || '', evidence, this.tools.mode());
           if (unsupported) {
             // Do not persist fabricated source/results as model context. This visible
             // message also replaces the provisional streaming text in the renderer.
             this.emit({ type: 'event', event: { id: randomUUID(), at: Date.now(), kind: 'message', role: 'assistant', text: `执行核验未通过：${unsupported}正文中的工具描述没有被执行。` } });
             if (evidenceRetries++ >= 1) throw new Error(`未完成实际执行：${unsupported}纠正一次后仍缺少执行依据，不能标记为修改成功。请检查右侧实际差异。`);
             this.notice('正在纠正一次：要求返回真实工具调用，或如实说明未修改原因。');
-            messages = messages.map(m => m.role === 'system' ? { ...m, content: `${m.content}\n执行核验：${unsupported}上一条普通回复已被丢弃，不可作为文件内容或执行证据。若用户要求实际操作，请使用结构化工具调用；若只是解释，请明确说明未执行。不得在正文中模拟工具及结果。` } : m);
+            const guidance = this.tools.mode() === 'execute'
+              ? '若用户要求实际操作，请使用结构化工具调用；若只是解释，请明确说明未执行。不得在正文中模拟工具及结果。'
+              : '当前为只读模式，禁止修改文件或伪造工具执行结果，请仅基于实际读取与差异如实回复。';
+            messages = messages.map(m => m.role === 'system' ? { ...m, content: `${m.content}\n执行核验：${unsupported}上一条普通回复已被丢弃，不可作为文件内容或执行证据。${guidance}` } : m);
             continue;
           }
         }
