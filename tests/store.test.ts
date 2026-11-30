@@ -216,3 +216,51 @@ test('v4 migration preserves full history, plans, references and rollback data w
     assert.equal((await fs.readdir(home)).filter(n => n.includes('before-v5')).length, 1);
   } finally { store?.close(); await fs.rm(home, { recursive: true, force: true }); }
 });
+
+test('runOnly updates skip task body and unchanged checkpoint rewrites, while run() batches checkpoints', async () => {
+  const x = await fixture();
+  try {
+    const t = task();
+    t.runs![0].changes = [
+      { ...checkpoint(t.currentRunId!), id: 'cp-1', path: 'a.txt', state: 'written' },
+      { ...checkpoint(t.currentRunId!), id: 'cp-2', path: 'b.txt', state: 'written' },
+    ];
+    x.store.putTask(t, t.currentRunId);
+
+    const db = (x.store as any).db, prepare = db.prepare;
+    let taskWrites = 0, checkpointWrites = 0, checkpointSelects = 0;
+    db.prepare = function (sql: string, ...args: unknown[]) {
+      if (sql.includes('INSERT INTO tasks ')) taskWrites++;
+      if (sql.includes('INSERT INTO checkpoints ')) checkpointWrites++;
+      if (sql.includes('FROM checkpoints WHERE id IN')) checkpointSelects++;
+      return prepare.call(this, sql, ...args);
+    };
+
+    // 仅更新轮次进度并以 runOnly 延迟入队：应跳过 tasks 与未变更 checkpoints 的重复写库
+    t.runs![0].progress = { phase: 'generating', since: 10, step: 2 };
+    x.store.deferTask(t, t.currentRunId, undefined, { runOnly: true });
+    x.store.flush();
+    assert.equal(taskWrites, 0);
+    assert.equal(checkpointWrites, 0);
+    assert.equal(x.store.detail(t.id).runs[0].progress?.step, 2);
+
+    // 后续修改 checkpoints 状态或任务正文应正常写库
+    t.runs![0].changes[0].state = 'reverted';
+    t.runs![0].changes[0].revertedAt = 99;
+    t.messages.push({ role: 'assistant', content: 'updated' });
+    x.store.putTask(t, t.currentRunId);
+    assert.equal(taskWrites, 1);
+    assert.equal(checkpointWrites, 1);
+
+    // 验证 run() 批量一次读取多条检查点且顺序一致
+    const loadedRun = x.store.run(t.id, t.currentRunId!);
+    assert.equal(checkpointSelects, 1);
+    assert.deepEqual(loadedRun.changes.map(c => c.id), ['cp-1', 'cp-2']);
+    assert.equal(loadedRun.changes[0].state, 'reverted');
+    db.prepare = prepare;
+
+    // 缺失检查点时仍应显式报错
+    db.exec("DELETE FROM checkpoints WHERE id='cp-2'");
+    assert.throws(() => x.store.run(t.id, t.currentRunId!), /文件检查点记录不完整/);
+  } finally { await x.cleanup(); }
+});

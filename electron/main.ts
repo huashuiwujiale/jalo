@@ -143,14 +143,14 @@ function storageFailure(task: Task, error: unknown) {
 }
 const storageErrors = new WeakSet<object>();
 let syncPersisting: { task: Task; handled: boolean } | undefined;
-function persist(task: Task, durability: 'immediate' | 'deferred' = 'immediate', runId = task.currentRunId, notify = true) {
+function persist(task: Task, durability: 'immediate' | 'deferred' = 'immediate', runId = task.currentRunId, notify = true, runOnly = false) {
   residentTasks.set(task.id, task);
   syncRun(task);
   if (durability === 'deferred') {
     store.deferTask(task, runId, error => {
       if (syncPersisting?.task === task) syncPersisting.handled = true;
       storageFailure(task, error);
-    });
+    }, { runOnly });
   } else {
     const previous = syncPersisting;
     syncPersisting = { task, handled: false };
@@ -255,11 +255,11 @@ function pump() {
           if (value) { task.followups = task.followups!.filter(f => f.id !== value.id); task.events.push({ id: value.id, kind: 'message', role: 'user', text: value.prompt, at: Date.now(), runId: run?.id }); persist(task); }
           return;
         }
-        if (event.type === 'context') { if (run) { run.contextUsage = event.usage; persist(task, 'deferred'); } return; }
+        if (event.type === 'context') { if (run) { run.contextUsage = event.usage; persist(task, 'deferred', task.currentRunId, true, true); } return; }
         if (event.type === 'progress') {
           if (run && run.progress?.phase !== 'stopping' && !task.approval) {
             if (event.progress.phase === 'waiting_model') replies.start(task.id, run.id);
-            run.progress = event.progress; persist(task, 'deferred');
+            run.progress = event.progress; persist(task, 'deferred', task.currentRunId, true, true);
             diagnostics.record({ event: 'task_phase', taskId: task.id, runId: run.id, phase: event.progress.phase, step: event.progress.step, tool: event.progress.tool });
           }
           return;
@@ -281,7 +281,7 @@ function pump() {
         }
         if (event.type === 'command' && run) { run.commands ??= []; const index = run.commands.findIndex(c => c.id === event.command.id); if (index < 0) run.commands.push(event.command); else run.commands[index] = event.command; persist(task); return; }
         if (event.type === 'check' && run) run.checks.push(event.check);
-        if (event.type === 'process') { if (event.running) { active.pids.add(event.pid); if (run?.progress?.phase !== 'stopping') { progress(task, 'command'); persist(task, 'deferred'); } } else { active.pids.delete(event.pid); fileNameIndex.clear(project.path); } return; }
+        if (event.type === 'process') { if (event.running) { active.pids.add(event.pid); if (run?.progress?.phase !== 'stopping') { progress(task, 'command'); persist(task, 'deferred', task.currentRunId, true, true); } } else { active.pids.delete(event.pid); fileNameIndex.clear(project.path); } return; }
         if (event.type === 'delta') { replies.append(task.id, task.currentRunId!, event.text); return; }
         if (event.type === 'message-patch') {
           let changed: boolean;
