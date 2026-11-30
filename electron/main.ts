@@ -19,8 +19,9 @@ import { SessionStore } from './session';
 import { viewSchema } from '../shared/session';
 import { EvaluationController } from './evaluation';
 import { DiagnosticLog, diagnosticReport, errorCategory, saveDiagnosticReport } from './diagnostics';
+import { SettingsService } from './settings-service';
 import { createProvider } from '../engine/providers';
-import { settingsSchema, submitSchema, thinkingSchema } from '../shared/validation';
+import { submitSchema, thinkingSchema } from '../shared/validation';
 import { linkedPlanContext, pageTaskEvents } from '../shared/task-history';
 import { changeView, searchTaskIds, taskDetail, taskSummary } from '../shared/task-wire';
 import { ReplyStream, UpdateBatch } from './ipc-updates';
@@ -59,6 +60,7 @@ function releaseTasks() {
 let active: { task: Task; worker: UtilityProcess; timer?: ReturnType<typeof setTimeout>; pids: Set<number>; commandApproval?: Approval } | undefined;
 let modelOperation = false, quitting = false, storageFailed = false;
 let session: SessionStore;
+let settingsService: SettingsService;
 let closingProjectIds: string[] = [];
 let evaluation: EvaluationController;
 let submitTask: (input: unknown, followupId?: string) => Promise<string>;
@@ -84,14 +86,7 @@ function sealRun(task: Task, reason: StopReason) {
 }
 function progress(task: Task, phase: Progress['phase']) { const run = currentRun(task); if (run) { run.progress = { ...run.progress, phase, since: Date.now(), endedAt: undefined }; diagnostics.record({ event: 'task_phase', taskId: task.id, runId: run.id, phase }); } }
 const uuid = z.string().uuid();
-function settings(): Settings {
-  const saved = store.settings();
-  if (saved.token.startsWith('encrypted:')) {
-    try { saved.token = safeStorage.decryptString(Buffer.from(saved.token.slice(10), 'base64')); }
-    catch { saved.token = ''; }
-  }
-  return saved;
-}
+function settings(): Settings { return settingsService.get(); }
 const taskRevisions = new Map<string, number>();
 const liveSummaries = new WeakMap<Task, TaskSummary>();
 function summary(saved: TaskSummary) {
@@ -441,12 +436,9 @@ function registerApi() {
     return task ? pageTaskEvents(task, direction) : store.events(input.taskId, direction);
   });
   register('settings:save', (raw: unknown) => {
-    idleRequired(); const value = settingsSchema.parse(raw);
-    if (value.token) {
-      if (!safeStorage.isEncryptionAvailable()) throw new Error('系统密钥存储不可用，无法保存访问令牌');
-      value.token = 'encrypted:' + safeStorage.encryptString(value.token).toString('base64');
-    }
-    store.putSettings(value); broadcast();
+    idleRequired();
+    settingsService.save(raw);
+    broadcast();
   });
   register('models:list', () => createProvider(settings()).list());
   register('models:load', async (key: unknown) => {
@@ -690,6 +682,7 @@ else {
   app.whenReady().then(async () => {
     diagnostics.record({ event: 'app_start' });
     store = await Store.open(path.join(app.getPath('userData'), 'local-code.sqlite'));
+    settingsService = new SettingsService(store, safeStorage, error => diagnostics.record({ event: 'ipc_error', channel: 'settings:save', errorCategory: errorCategory(error) }));
     session = new SessionStore(path.join(app.getPath('userData'), 'ui-session.json'));
     evaluation = new EvaluationController(store, () => utilityProcess.fork(path.join(__dirname, 'worker.cjs'), [], { serviceName: 'Jalo Model Evaluation', stdio: 'ignore' }), broadcast, app.getVersion());
     tasks = [...new Map([...store.taskPage().tasks, ...store.busySummaries()].map(task => [task.id, task])).values()]; registerApi();
