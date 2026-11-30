@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { compactContext, contextUsage } from '../engine/context';
+import { instructionDivider } from '../engine/tools';
 import { modelMessages } from '../shared/context';
 import { ContextMeter } from '../src/context-usage';
 import type { Message } from '../shared/types';
@@ -99,4 +100,23 @@ test('legacy trailing summaries become labelled data with a continuation request
   assert.equal(wire.at(-1)?.role,'user');assert.match(wire.at(-1)!.content!,/历史记录（数据/);assert.match(wire.at(-1)!.content!,/继续完成/);
   assert.equal(messages.at(-1)?.role,'assistant');assert.equal('contextMemory' in wire[1],false);
   assert.deepEqual(modelMessages(wire),wire);
+});
+
+test('compaction extracts only directory instruction header and classifies PTY/background commands properly', () => {
+  const dirRule = '项目指令 src/AGENTS.md（适用于该目录及子目录）：\n所有文案使用中文';
+  const bigReadBody = '共 400 行；版本 123456789abc\n' + 'const x = "项目指令 ";\n'.repeat(1500);
+  const result = compactContext([
+    { role: 'user', content: '检查目录与命令状态' },
+    ...group('read_file', { path: 'src/a.ts' }, `${dirRule}${instructionDivider}${bigReadBody}`),
+    ...group('read_file', { path: 'docs/note.md' }, '共 10 行；版本 abcdef012345\n文档说明中包含 项目指令 字样\n' + '正文\n'.repeat(1200)),
+    ...group('run_command', { command: 'npm test', tty: true }, '命令会话：11111111-1111-4111-8111-111111111111；退出码：0\nok'),
+    ...group('run_command', { command: 'npm run dev', background: true }, '后台命令已启动，尚未完成。会话 ID：22222222-2222-4222-8222-222222222222。使用 command_status 查看状态'),
+    ...group('run_command', { command: 'sleep 99', tty: true }, '命令会话：33333333-3333-4333-8333-333333333333；退出码：0；已超时终止\npartial'),
+    ...longRead(),
+  ], [], 12000, 1024);
+  assert.equal(result.compacted, true);
+  const savedInstructions = result.messages.flatMap(m => m.contextMemory?.instructions || []);
+  assert.deepEqual(savedInstructions, [dirRule]);
+  const cmdFacts = facts(result.messages).filter(f => f.tool === 'run_command');
+  assert.deepEqual(cmdFacts.map(f => f.status), ['observed', 'observed', 'failed']);
 });

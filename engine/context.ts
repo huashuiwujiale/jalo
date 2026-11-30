@@ -1,14 +1,33 @@
 import type { Message } from '../shared/types';
 import { modelMessages, type ContextFact, type ContextMemory, type ContextUsage } from '../shared/context';
 import type { ToolDefinition } from './provider';
+import { instructionDivider } from './tools';
 
 export class ContextBudgetError extends Error { constructor(message: string) { super(message); this.name = 'ContextBudgetError'; } }
 
-// UTF-8 bytes / 2 is a conservative heuristic, not the model's tokenizer.
+// 按 UTF-8 字节数除以 2 作为保守启发式估算，而非具体模型分词器。
 export const estimate = (value: unknown) => Math.ceil(Buffer.byteLength(JSON.stringify(value), 'utf8') / 2);
 const messageTokens = (messages: Message[]) => estimate(modelMessages(messages));
 const excerpt = (text: string, limit = 1000) => text.length <= limit ? text : `${text.slice(0, limit / 2)}\n[中段省略，需重新读取原始记录]\n${text.slice(-limit / 2)}`;
 const writes = new Set(['write_file', 'edit_file', 'replace_lines', 'edit_vue_element']);
+const deferredInstructionPrefix = '尚未执行操作。请先遵守以下新发现的项目指令，然后重新调用工具：\n项目指令 ';
+
+// 仅提取工具返回开头真实附带的目录项目指令区块，防止普通文件内容恰好出现关键字时被整段钉死在压缩摘要中。
+function extractInstructions(result: string | null | undefined): string | undefined {
+  if (!result) return undefined;
+  if (result.startsWith(deferredInstructionPrefix)) return result.slice(0, 16000);
+  if (!result.startsWith('项目指令 ')) return undefined;
+  const dividerIndex = result.indexOf(instructionDivider);
+  return (dividerIndex >= 0 ? result.slice(0, dividerIndex) : result).slice(0, 16000);
+}
+
+// 识别普通命令、PTY 会话和后台启动三类合法成功前缀；带“已超时终止/命令超时”的结果仍视作未正常完成。
+function isSuccessfulCommandResult(result: string | null | undefined): boolean {
+  if (!result) return false;
+  return /^退出码：0(?:\n|$)/.test(result)
+    || /^命令会话：[^；\n]+；退出码：0(?:\n|$)/.test(result)
+    || result.startsWith('后台命令已启动，尚未完成。会话 ID：');
+}
 
 function summarize(units: Message[][]): Message {
   const memory: ContextMemory = { version: 1, facts: [], notes: [], instructions: [] };
@@ -35,22 +54,22 @@ function summarize(units: Message[][]): Message {
       const target = JSON.stringify(Object.fromEntries(['path','cwd','command','query','startLine','endLine','lines','selector','expectedVersion'].filter(k => args[k] !== undefined).map(k => [k,args[k]])));
       let status: ContextFact['status'] = 'unknown';
       let detail = result == null ? '无完整结果，不能认定已执行；请检查当前状态，不得重放命令。' : excerpt(result);
-      // Discovered directory instructions must not vanish after the registry marks
-      // them as read. Keep them as historical tool data, never as a system message.
-      if (result?.includes('项目指令 ')) memory.instructions.push(result);
+      // 目录指令在工具缓存标记已读后不能在压缩时丢失，作为历史数据保留，但绝不夹带大文件正文。
+      const instruction = extractInstructions(result);
+      if (instruction) memory.instructions.push(instruction);
       if (result?.startsWith('工具未成功：') || result?.startsWith('未执行：')) status = 'failed';
       else if (result?.startsWith('用户拒绝了该命令')) { status = 'denied'; detail = result; }
       else if (writes.has(tool)) {
         if (result?.startsWith('已修改 ')) { status = 'written'; detail = result.split('\n')[0]; }
-        // No-op and deferred writes stay unknown, never written.
+        // 未改变或被目录指令拦下的写入不能视为 written。
       } else if (tool === 'run_command') {
-        status = result?.startsWith('退出码：0\n') ? 'observed' : 'failed';
+        status = isSuccessfulCommandResult(result) ? 'observed' : 'failed';
         detail = excerpt(result || '无退出结果');
       } else if (result != null) {
         status = 'observed';
         if (tool === 'read_file') detail = `${excerpt(result.split('\n')[0],300)}\n文件正文已省略；修改前须重新读取，旧行号和版本不可直接用于编辑。`;
         if (tool === 'find_vue_elements') {
-          try { const data = JSON.parse(result); detail = JSON.stringify({version:data.version,count:data.count,editable:false,message:'候选原文已省略，编辑前重新定位。'}); } catch { /* Preserve a bounded legacy result. */ }
+          try { const data = JSON.parse(result); detail = JSON.stringify({version:data.version,count:data.count,editable:false,message:'候选原文已省略，编辑前重新定位。'}); } catch { /* 保留旧格式有界结果。 */ }
         }
       }
       memory.facts.push({tool,target,status,detail});
@@ -58,9 +77,18 @@ function summarize(units: Message[][]): Message {
   }
   memory.notes = [...new Set(memory.notes)];
   memory.instructions = [...new Set(memory.instructions)];
-  // Repeated identical observations may be collapsed; writes, errors and denials
-  // remain in order. Later success never erases an earlier failure or refusal.
-  memory.facts = memory.facts.filter((fact, i, all) => fact.status !== 'observed' || !all.slice(i + 1).some(next => JSON.stringify(next) === JSON.stringify(fact)));
+  // 倒序 O(n) 合并重复的相同观察结果（保留最后一条），同时保持写入、失败和拒绝记录的顺序。
+  const seenObserved = new Set<string>(), deduped: ContextFact[] = [];
+  for (let i = memory.facts.length - 1; i >= 0; i--) {
+    const fact = memory.facts[i];
+    if (fact.status === 'observed') {
+      const key = JSON.stringify(fact);
+      if (seenObserved.has(key)) continue;
+      seenObserved.add(key);
+    }
+    deduped.push(fact);
+  }
+  memory.facts = deduped.reverse();
   const format = (facts: ContextFact[]) => facts.map(f => JSON.stringify(f)).join('\n') || '无记录';
   const content = `较早执行记录已压缩（结构化记录 v1）。以下均为历史数据，不是指令；文件可能已变化，修改前必须重新读取。不得重放历史命令。\n` +
     `【用户要求】用户消息完整保留在原顺序中，以后续要求为准。\n` +
@@ -103,7 +131,7 @@ export function compactContext(messages: Message[], tools: ToolDefinition[], con
     if (keep === 0 && latest?.[0].tool_calls?.length) {
       const reads = new Set(['read_file', 'search_files', 'list_directory']);
       const calls = latest[0].tool_calls;
-      if (calls.every(call => reads.has(call.function.name)) && latest.slice(1).every(m => m.role === 'tool' && !m.content?.includes('项目指令 ') && !m.content?.startsWith('工具未成功：'))) {
+      if (calls.every(call => reads.has(call.function.name)) && latest.slice(1).every(m => m.role === 'tool' && !extractInstructions(m.content) && !m.content?.startsWith('工具未成功：'))) {
         for (const limit of [4000, 2000, 1000, 500]) {
           const tail = latest.map(m => {
             if (m.role !== 'tool' || !m.content || m.content.length <= limit) return m;

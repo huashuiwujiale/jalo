@@ -14,6 +14,8 @@ import { searchIgnored as ignored, walkSearchFiles } from './file-search';
 import type { Approval, Change, EngineEvent, RunEvidence, Mode, RunChange, CommandSession } from '../shared/types';
 import type { ToolDefinition } from './provider';
 
+// 用于分隔前置目录项目指令与后续工具正文，方便上下文压缩时仅提取指令区块。
+export const instructionDivider = '\n\n[以上为目录项目指令]\n\n';
 const str = z.string().max(48000);
 const relative = z.string().min(1).max(1024);
 const vueSelector = z.object({ tag: z.string().min(1).max(100), attributes: z.record(z.string().max(200), z.string().max(2000)).optional(), text: z.string().max(1000).optional() }).strict();
@@ -189,13 +191,16 @@ export class ToolRegistry {
     } else if (name === 'search_files') {
       const results: string[] = [], budget = { maxEntries: 3000, visited: 0, truncated: false };
       const needle = args.query.toLowerCase(), signal = this.options.signal;
+      const exts = args.extensions?.length ? new Set(args.extensions.map((s: string) => s.toLowerCase())) : undefined;
       for await (const rel of walkSearchFiles(this, args.path, budget, signal)) {
-        if (args.extensions?.length && !args.extensions.map((s: string) => s.toLowerCase()).includes(path.extname(rel).slice(1).toLowerCase())) continue;
+        if (exts && !exts.has(path.extname(rel).slice(1).toLowerCase())) continue;
         if (args.mode === 'name') { if (rel.toLowerCase().includes(needle)) results.push(rel); }
         else {
           try {
             const contents = withoutUtf8Bom(await this.read(await this.resolve(rel)));
-            // Walk lines without allocating a full split array, stopping at the cap.
+            // 先做整文件快速预过滤，避免不含目标文本的文件逐行切片分配。
+            if (!contents.includes(args.query)) continue;
+            // 按换行符顺序扫描，不拆分整份大数组，并在命中上限后停止。
             let start = 0, lineNumber = 1;
             while (start <= contents.length && results.length < 50) {
               signal.throwIfAborted();
@@ -205,7 +210,7 @@ export class ToolRegistry {
               if (newline < 0) break;
               start = newline + 1; lineNumber++;
             }
-          } catch { signal.throwIfAborted(); } // Unreadable/non-text files are skipped.
+          } catch { signal.throwIfAborted(); } // 忽略不可读或二进制文件。
         }
         if (results.length >= 50) { budget.truncated = true; break; }
       }
@@ -221,7 +226,7 @@ export class ToolRegistry {
       result = patch.slice(0, 32000) + (patch.length > 32000 ? '\n[差异超过工具输出上限，已截断；请结合捕获的审查目标并读取相关文件继续检查。]' : '') || (this.mode() === 'review' ? '当前审查目标没有差异' : '本次任务暂无文件工具修改');
     }
     if (!result.startsWith('用户拒绝了该命令')) this.successfulTools.add(name);
-    return instructions ? `${instructions}\n\n${result}` : result;
+    return instructions ? `${instructions}${instructionDivider}${result}` : result;
   }
   private async write(input: string, args: any, edit: boolean, lineEdit = false) {
     const full = await this.resolve(input);
