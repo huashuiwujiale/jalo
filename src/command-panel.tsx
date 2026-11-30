@@ -11,7 +11,7 @@ export function CommandPanel({ api, task, runId }: { api: Api; task?: TaskDetail
   const run = entry?.run, command = entry?.command;
   const offset = page.commandId === command?.id ? page.offset : 0;
   const setOffset = (offset: number) => setPage({ commandId: command?.id || '', offset });
-  const key = task && run && command && !command.tty ? JSON.stringify([task.id, run.id, command.id, command.status, offset, attempt]) : '';
+  const key = task && run && command && !command.tty ? JSON.stringify([task.id, run.id, command.id, command.status, command.totalBytes || 0, offset, attempt]) : '';
   const output = useRemoteResource(key, () => api.commandOutput({ taskId: task!.id, runId: run!.id, commandId: command!.id, offset }));
   if (!command) return <p>本任务暂无命令记录。</p>;
   return <section className="command-panel"><label>本任务命令<select aria-label="选择命令输出" value={command?.id || ''} onChange={e => { choose(e.target.value); setOffset(0); }}>{entries.map(({ command: c }) => <option key={c.id} value={c.id}>{c.background ? '[后台] ' : ''}{c.command.slice(0, 80)} · {c.status === 'running' ? '运行中' : c.status === 'interrupted' ? '已中断' : `退出码 ${c.exitCode ?? '未知'}`}</option>)}</select></label>

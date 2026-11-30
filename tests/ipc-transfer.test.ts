@@ -161,3 +161,25 @@ test('preload exposes on-demand requests and removes streaming listeners without
   let received: unknown; const off = api.onDelta((value: unknown) => received = value), value = { taskId: 'task', text: 'chunk' };
   listeners.get('task:delta')!({ privileged: true }, value); assert.equal(received, value); off(); assert.ok(!listeners.has('task:delta'));
 });
+
+test('throttled DetailLoader coalesces running updates and flushes immediately on status change', async () => {
+  const requests: { id: string; resolve: (task: TaskDetail) => void }[] = [];
+  const api = { taskDetail: (id: string) => new Promise<TaskDetail>(resolve => requests.push({ id, resolve })) };
+  const loader = new DetailLoader(() => {}, 60);
+  const running = (revision: number, status: Task['status'] = 'running') => taskSummary({ ...task('t'), status }, revision);
+  loader.update(running(1), api);
+  assert.equal(requests.length, 1);
+  requests[0].resolve(taskDetail({ ...task('t'), status: 'running' }, 1));
+  await tick();
+  // 在节流窗口内连续产生 running 更新，应合并延迟而不立刻发请求
+  loader.update(running(2), api);
+  loader.update(running(3), api);
+  assert.equal(requests.length, 1);
+  // 一旦状态变为 waiting 或 completed，立即取消延迟并发起拉取
+  loader.update(running(4, 'completed'), api);
+  assert.equal(requests.length, 2);
+  requests[1].resolve(taskDetail({ ...task('t'), status: 'completed' }, 4));
+  await tick();
+  assert.equal(loader.value?.revision, 4);
+  loader.dispose();
+});

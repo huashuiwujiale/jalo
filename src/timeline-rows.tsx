@@ -16,8 +16,10 @@ type Row = Event | ToolGroup;
 type Props = { events: Event[]; busy: boolean; runId?: string; waiting: boolean; viewport?: React.RefObject<HTMLDivElement | null>;
   position?: SessionView['scroll']; expanded?: React.RefObject<Set<string>>; following?: () => boolean; corrected?: (top: number) => void };
 function rowIds(row: Row) { return (row.kind === 'tool-group' ? [row.id, row.result?.id, ...row.errors.map(e => e.id)] : [row.id]).filter((id): id is string => id !== undefined); }
-function renderRow(row: Row, props: Pick<Props, 'busy' | 'runId' | 'waiting'>) {
-  return row.kind === 'tool-group' ? <ToolCard group={row} active={props.busy && (!row.call.runId || row.call.runId === props.runId)} waiting={props.waiting}/> : <EventRow event={row}/>;
+function renderRow(row: Row, props: Pick<Props, 'busy' | 'runId' | 'waiting' | 'expanded' | 'position'>) {
+  if (row.kind !== 'tool-group') return <EventRow event={row}/>;
+  const defaultOpen = rowIds(row).some(id => props.expanded?.current.has(id) || props.position?.expanded.includes(id));
+  return <ToolCard group={row} active={props.busy && (!row.call.runId || row.call.runId === props.runId)} waiting={props.waiting} defaultOpen={defaultOpen}/>;
 }
 function VirtualRows({ rows, ...props }: Omit<Props, 'events'> & { rows: Row[] }) {
   const element = useRef<HTMLDivElement>(null), window = useRef(new TimelineWindow());
