@@ -64,8 +64,10 @@ test('stopping a PTY kills the process group; foreground timeouts and shutdown p
 test('PTY launch fails closed when the command checkpoint cannot be persisted', async () => {
   const x = await fixture();
   try {
-    const manager = new CommandManager(() => { throw new Error('disk failed'); });
+    let updateCalls = 0;
+    const manager = new CommandManager(() => { updateCalls++; throw new Error('disk failed'); });
     assert.throws(() => manager.start(x.owner, x.approval('touch should-not-exist'), x.directory), /disk failed/);
+    assert.equal(updateCalls, 1);
     await assert.rejects(fs.stat(path.join(x.root, 'should-not-exist')), /ENOENT/);
   } finally { await x.cleanup(); }
 });

@@ -38,13 +38,20 @@ export class CommandManager {
     const record: CommandSession = { id: randomUUID(), command: approval.command, cwd: approval.cwd, startedAt: Date.now(), status: 'running', tty: true, background: !!approval.background };
     const log = new CommandOutputWriter(directory, record.id);
     let pty: IPty;
+    let registered = false;
     try {
-      // Persist ownership before launching any process; failures must not execute.
+      // 在启动任何进程前先持久化归属记录；持久化失败时绝不执行命令。
       this.update(owner, { ...record });
+      registered = true;
       const env = Object.fromEntries(['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'USER'].filter(k => process.env[k]).map(k => [k, process.env[k]!]));
       pty = spawn('/bin/zsh', ['-f', '-c', approval.command], { cwd: approval.cwd, env, name: 'xterm-256color', cols: 100, rows: 30 });
     } catch (error) {
-      log.close(); this.update(owner, { ...record, status: 'interrupted', endedAt: Date.now(), tail: String(error) }); throw error;
+      try { log.close(); } catch {}
+      // 仅在初始注册成功后才回写中断状态，避免持久化失败时再次触发写入错误。
+      if (registered) {
+        try { this.update(owner, { ...record, status: 'interrupted', endedAt: Date.now(), tail: String(error) }); } catch {}
+      }
+      throw error;
     }
     return new Promise<string>((resolve, reject) => {
       let ended = false, failure: unknown, stopped = false, publishedBytes = 0;

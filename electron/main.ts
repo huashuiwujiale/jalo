@@ -141,18 +141,38 @@ function storageFailure(task: Task, error: unknown) {
   task.error = '任务记录保存失败，已停止执行。请检查磁盘空间和数据目录权限后重试。';
   replies.end(task.id); syncRun(task); broadcast(task);
 }
+const storageErrors = new WeakSet<object>();
+let syncPersisting: { task: Task; handled: boolean } | undefined;
 function persist(task: Task, durability: 'immediate' | 'deferred' = 'immediate', runId = task.currentRunId, notify = true) {
   residentTasks.set(task.id, task);
   syncRun(task);
-  if (durability === 'deferred') store.deferTask(task, runId, error => storageFailure(task, error));
-  else {
-    try { store.putTask(task, runId); storageFailed = false; }
-    catch (error) { storageFailure(task, error); throw error; }
+  if (durability === 'deferred') {
+    store.deferTask(task, runId, error => {
+      if (syncPersisting?.task === task) syncPersisting.handled = true;
+      storageFailure(task, error);
+    });
+  } else {
+    const previous = syncPersisting;
+    syncPersisting = { task, handled: false };
+    try {
+      store.putTask(task, runId);
+      storageFailed = false;
+    } catch (error) {
+      if (typeof error === 'object' && error !== null) storageErrors.add(error);
+      if (!syncPersisting.handled) storageFailure(task, error);
+      throw error;
+    } finally {
+      syncPersisting = previous;
+    }
   }
   if (notify) broadcast(task, durability === 'immediate');
   releaseTasks();
 }
-function idleRequired() { if (evaluation?.busy) throw new Error('模型能力实测正在运行，请先停止或完成实测'); if (modelOperation || tasks.some(t => busyStatuses.includes(t.status))) throw new Error('请先停止或完成运行中和排队中的任务，再调整模型或设置'); }
+function idleRequired() {
+  if (evaluation?.busy) throw new Error('模型能力实测正在运行，请先停止或完成实测');
+  if (projectLocks.size) throw new Error('项目正在保存、提交或回退，请稍后再调整模型或设置');
+  if (modelOperation || tasks.some(t => busyStatuses.includes(t.status))) throw new Error('请先停止或完成运行中和排队中的任务，再调整模型或设置');
+}
 function killProcesses(pids: Set<number>) { for (const pid of pids) { try { process.kill(-pid, 'SIGKILL'); } catch {} } }
 function finish(task: Task, status: Task['status'], error?: string, reason?: StopReason) {
   if (!active || active.task.id !== task.id) return;
@@ -166,15 +186,26 @@ function finish(task: Task, status: Task['status'], error?: string, reason?: Sto
   try { persist(task); } catch { return; }
   setImmediate(async () => {
     if (!quitting && !storageFailed && status === 'completed' && task.followups?.length) {
-      try { await runFollowup(task.id, task.followups[0].id); } catch (error) { if (quitting) return; const latest = readTask(task.id); if (latest.followups?.length) { latest.events.push({ id: randomUUID(), at: Date.now(), kind: 'notice', text: `追加要求尚未开始：${(error as Error).message}，请手动继续。` }); try { persist(latest); } catch {} } }
+      try { await runFollowup(task.id, task.followups[0].id); }
+      catch (error) {
+        if (quitting) return;
+        try {
+          const latest = readTask(task.id);
+          if (latest.followups?.length) { latest.events.push({ id: randomUUID(), at: Date.now(), kind: 'notice', text: `追加要求尚未开始：${(error as Error).message}，请手动继续。` }); try { persist(latest); } catch {} }
+        } finally { releaseTasks(); }
+      }
     }
     pump();
   });
 }
 async function runFollowup(taskId: string, id: string) {
-  const task = readTask(taskId), next = task.followups?.find(f => f.id === id);
-  if (!next) throw new Error('追加要求不存在或已生效');
-  if (busyStatuses.includes(task.status)) throw new Error('请等待当前任务结束');
+  let task: Task, next: NonNullable<Task['followups']>[number] | undefined;
+  try {
+    task = readTask(taskId);
+    next = task.followups?.find(f => f.id === id);
+    if (!next) throw new Error('追加要求不存在或已生效');
+    if (busyStatuses.includes(task.status)) throw new Error('请等待当前任务结束');
+  } finally { releaseTasks(); }
   return submitTask({ taskId, projectId: task.projectId, prompt: next.prompt, mode: next.mode, model: next.model, thinking: next.thinking, ...(next.reviewRunId ? { reviewRunId: next.reviewRunId } : {}), ...(next.gitReview ? { gitReview: next.gitReview } : {}) }, id);
 }
 function pump() {
@@ -237,8 +268,15 @@ function pump() {
           if (!run || run.mode !== 'execute' || event.checkpoint.runId !== run.id) return;
           const index = run.changes.findIndex(c => c.path === event.checkpoint.path);
           if (index < 0) run.changes.push(event.checkpoint); else run.changes[index] = event.checkpoint;
-          try { persist(task); worker.postMessage({ type: 'checkpoint-ack', id: event.checkpoint.id }); }
-          catch (e) { diagnostics.record({ event: 'checkpoint_error', taskId: task.id, runId: run.id, errorCategory: errorCategory(e) }); worker.postMessage({ type: 'checkpoint-ack', id: event.checkpoint.id, error: '检查点保存失败，禁止写入' }); }
+          try {
+            persist(task);
+            if (active?.worker === worker) worker.postMessage({ type: 'checkpoint-ack', id: event.checkpoint.id });
+          } catch (e) {
+            diagnostics.record({ event: 'checkpoint_error', taskId: task.id, runId: run.id, errorCategory: errorCategory(e) });
+            if (active?.worker === worker) {
+              try { worker.postMessage({ type: 'checkpoint-ack', id: event.checkpoint.id, error: '检查点保存失败，禁止写入' }); } catch {}
+            }
+          }
           return;
         }
         if (event.type === 'command' && run) { run.commands ??= []; const index = run.commands.findIndex(c => c.id === event.command.id); if (index < 0) run.commands.push(event.command); else run.commands[index] = event.command; persist(task); return; }
@@ -258,7 +296,12 @@ function pump() {
         if (event.type === 'approval-resolved') { task.approval = undefined; task.status = 'running'; if (run?.progress?.phase !== 'stopping') progress(task, 'tool'); }
         if (event.type === 'done') { if (run?.progress?.phase === 'stopping') { finish(task, 'cancelled'); return; } if (run?.mode === 'plan' && event.status === 'completed' && event.result?.trim()) run.planText = event.result; task.lastRun = event.evidence; finish(task, event.status, event.error, event.stopReason); return; }
         persist(task, ['change', 'approval', 'approval-resolved'].includes(event.type) ? 'immediate' : 'deferred');
-      } catch (error) { storageFailure(task, error); }
+      } catch (error) {
+        // 仅真实磁盘写入故障才锁死队列并停机；Worker 协议或状态异常只结束当前任务，不波及其他项目后台终端。
+        if (typeof error === 'object' && error !== null && storageErrors.has(error)) return;
+        diagnostics.record({ event: 'ipc_error', taskId: task.id, runId: task.currentRunId, errorCategory: errorCategory(error) });
+        finish(task, 'failed', '任务执行状态异常，已停止本轮。请检查后手动继续。');
+      }
     });
     let stderr = '';
     worker.stderr?.on('data', data => { stderr = (stderr + data.toString()).slice(-3000); });
@@ -296,7 +339,14 @@ function registerApi() {
     const view = viewSchema.parse(raw);
     const ids = quitting ? closingProjectIds : store.projects(true).map(p=>p.id);
     if (view.projectId && !ids.includes(view.projectId)) throw new Error('草稿所属项目不存在');
-    if (view.taskId) { try { if (findSummary(view.taskId).projectId !== view.projectId) throw new Error(); } catch { throw new Error('草稿所属任务与项目不匹配'); } }
+    if (view.taskId) {
+      try {
+        // 退出阶段数据库可能已关闭，仅检查内存任务快照，避免 session:flush 访问已关闭的 store。
+        const summary = tasks.find(t => t.id === view.taskId) || (quitting ? undefined : findSummary(view.taskId));
+        if (summary && summary.projectId !== view.projectId) throw new Error();
+        if (!quitting && !summary) throw new Error();
+      } catch { throw new Error('草稿所属任务与项目不匹配'); }
+    }
     return view;
   };
   register('session:load', () => session.read());
@@ -459,6 +509,7 @@ function registerApi() {
     const v = z.object({ taskId: uuid, runId: uuid, path: z.string().min(1).max(1024) }).strict().parse(raw);
     const { task, run } = locateRun(v.taskId, v.runId);
     if (projectLocks.has(task.projectId) || tasks.some(t => t.projectId === task.projectId && busyStatuses.includes(t.status))) throw new Error('项目有运行中或排队任务，暂不能回退');
+    if (commands.hasProject(task.projectId)) throw new Error('项目有运行中的后台终端，请先停止后再回退');
     const change = run.changes.find(c => c.path === v.path); if (!change) throw new Error('修改记录不存在');
     const patch = await rollbackPreview(projectById(task.projectId).path, change);
     const token = randomUUID(); for (const [k, entry] of rollbackTokens) if (entry.expires < Date.now()) rollbackTokens.delete(k);
@@ -467,10 +518,13 @@ function registerApi() {
     return { token, patch, path: change.path, createsRecoveryCopy: change.before === null };
   });
   register('rollback:confirm', async (raw: unknown) => {
-    const token = uuid.parse(raw), pending = rollbackTokens.get(token); rollbackTokens.delete(token);
-    if (!pending || pending.expires < Date.now()) throw new Error('回退预览已过期，请重新预览');
+    const token = uuid.parse(raw), pending = rollbackTokens.get(token);
+    if (!pending || pending.expires < Date.now()) { rollbackTokens.delete(token); throw new Error('回退预览已过期，请重新预览'); }
     const located = locateRun(pending.taskId, pending.runId);
     if (projectLocks.has(located.task.projectId) || tasks.some(t => t.projectId === located.task.projectId && busyStatuses.includes(t.status))) throw new Error('项目有运行中或排队任务，暂不能回退');
+    if (commands.hasProject(located.task.projectId)) throw new Error('项目有运行中的后台终端，请先停止后再回退');
+    // 在状态、锁和后台终端检查通过后再消耗一次性回退令牌，避免短暂冲突误作废预览。
+    rollbackTokens.delete(token);
     const task = readTask(pending.taskId), run = task.runs!.find(run => run.id === pending.runId)!;
     projectLocks.add(task.projectId);
     try {
@@ -526,6 +580,8 @@ function registerApi() {
     for (const file of plannedFiles) await referenceFile(project, file);
     if (continuation) await validateContinuationBudget(project.path, continuation, input.prompt, config, [referenceContext(references), planContext, gitTarget?.patch || '', review?.changes.filter(c => c.state === 'written').map(c => c.patch).join('\n').slice(0, 24000) || ''].join('\n'));
     if (quitting) throw new Error('应用正在退出，不能启动新任务');
+    if (modelOperation) throw new Error('模型正在加载或卸载，请稍后创建任务');
+    if (evaluation.busy) throw new Error('模型能力实测正在运行，请结束实测后提交任务');
     if (!task) {
       task = { id: randomUUID(), projectId: project.id, title: input.prompt.slice(0, 50), model: config.model, status: 'queued', createdAt: Date.now(), messages: [], events: [], changes: [] };
     }
@@ -548,11 +604,14 @@ function registerApi() {
   };
   register('task:submit', submitTask);
   register('task:continuation', async (raw: unknown) => {
-    const task = readTask(uuid.parse(raw));
-    if (projectLocks.has(task.projectId)) throw new Error('项目正在处理其他操作，请稍后重试');
-    projectLocks.add(task.projectId);
-    try { return await prepareContinuation(task, projectById(task.projectId).path, settings()); }
-    finally { projectLocks.delete(task.projectId); releaseTasks(); }
+    let lockedProjectId: string | undefined;
+    try {
+      const task = readTask(uuid.parse(raw));
+      if (projectLocks.has(task.projectId)) throw new Error('项目正在处理其他操作，请稍后重试');
+      lockedProjectId = task.projectId;
+      projectLocks.add(lockedProjectId);
+      return await prepareContinuation(task, projectById(task.projectId).path, settings());
+    } finally { if (lockedProjectId) projectLocks.delete(lockedProjectId); releaseTasks(); }
   });
   register('task:resume', async (raw: unknown) => {
     const input = z.object({ taskId: uuid, runId: uuid, version: z.string().regex(/^[a-f0-9]{64}$/), goal: z.string().trim().min(1).max(16000), thinking: thinkingSchema.optional(), model: z.string().min(1).max(300).optional() }).strict().parse(raw);
@@ -566,32 +625,38 @@ function registerApi() {
 
   register('task:followup', (raw: unknown) => {
     const input = z.object({ taskId: uuid, prompt: z.string().trim().min(1).max(16000), kind: z.enum(['queue','steer']) }).strict().parse(raw);
-    const task = readTask(input.taskId), run = currentRun(task);
-    if (!busyStatuses.includes(task.status) || run?.progress?.phase === 'stopping') throw new Error('当前任务已结束或正在停止，请直接发送新要求');
-    if ((task.followups?.length || 0) >= 20) throw new Error('追加要求最多保留 20 条');
-    if (input.kind === 'steer' && active?.task.id !== task.id) throw new Error('任务尚未开始，请使用排队发送');
-    const value = { id: randomUUID(), prompt: input.prompt, kind: input.kind, createdAt: Date.now(), model: task.model, thinking: run?.thinking, mode: run?.mode || 'execute' as const, reviewRunId: run?.reviewRunId, ...(run?.gitReview ? { gitReview: { path: run.gitReview.path, version: run.gitReview.version } } : {}) };
-    task.followups ??= []; task.followups.push(value); persist(task);
-    if (input.kind === 'steer') active!.worker.postMessage({ type: 'steer', runId: run!.id, followup: value });
-    return value.id;
+    try {
+      const task = readTask(input.taskId), run = currentRun(task);
+      if (!busyStatuses.includes(task.status) || run?.progress?.phase === 'stopping') throw new Error('当前任务已结束或正在停止，请直接发送新要求');
+      if ((task.followups?.length || 0) >= 20) throw new Error('追加要求最多保留 20 条');
+      if (input.kind === 'steer' && active?.task.id !== task.id) throw new Error('任务尚未开始，请使用排队发送');
+      const value = { id: randomUUID(), prompt: input.prompt, kind: input.kind, createdAt: Date.now(), model: task.model, thinking: run?.thinking, mode: run?.mode || 'execute' as const, reviewRunId: run?.reviewRunId, ...(run?.gitReview ? { gitReview: { path: run.gitReview.path, version: run.gitReview.version } } : {}) };
+      task.followups ??= []; task.followups.push(value); persist(task);
+      if (input.kind === 'steer') active!.worker.postMessage({ type: 'steer', runId: run!.id, followup: value });
+      return value.id;
+    } finally { releaseTasks(); }
   });
   register('task:followup-cancel', (raw: unknown) => {
-    const input = z.object({ taskId: uuid, id: uuid }).strict().parse(raw), task = readTask(input.taskId), value = task.followups?.find(f => f.id === input.id);
-    if (!value) throw new Error('追加要求不存在或已生效');
-    if (value.kind === 'steer' && active?.task.id === task.id) throw new Error('当前要求正在交接，请等待生效或停止任务');
-    task.followups = task.followups!.filter(f => f.id !== input.id); persist(task);
+    const input = z.object({ taskId: uuid, id: uuid }).strict().parse(raw);
+    try {
+      const task = readTask(input.taskId), value = task.followups?.find(f => f.id === input.id);
+      if (!value) throw new Error('追加要求不存在或已生效');
+      if (value.kind === 'steer' && active?.task.id === task.id) throw new Error('当前要求正在交接，请等待生效或停止任务');
+      task.followups = task.followups!.filter(f => f.id !== input.id); persist(task);
+    } finally { releaseTasks(); }
   });
   register('task:followup-run', (raw: unknown) => { const input = z.object({ taskId: uuid, id: uuid }).strict().parse(raw); return runFollowup(input.taskId, input.id); });
   register('task:stop', (id: unknown) => {
-    const task = readTask(uuid.parse(id));
-    commands.stopTask(task.id);
-    if (active?.task.id === task.id) {
-      if (currentRun(task)?.progress?.phase !== 'stopping') progress(task, 'stopping');
-      task.approval = undefined; task.status = 'running'; persist(task);
-      active.worker.postMessage({ type: 'cancel' });
-      if (!active.timer) active.timer = setTimeout(() => finish(task, 'cancelled'), 4000);
-    } else if (task.status === 'queued') { task.status = 'cancelled'; configs.delete(task.id); persist(task); }
-    releaseTasks();
+    try {
+      const task = readTask(uuid.parse(id));
+      commands.stopTask(task.id);
+      if (active?.task.id === task.id) {
+        if (currentRun(task)?.progress?.phase !== 'stopping') progress(task, 'stopping');
+        task.approval = undefined; task.status = 'running'; persist(task);
+        active.worker.postMessage({ type: 'cancel' });
+        if (!active.timer) active.timer = setTimeout(() => finish(task, 'cancelled'), 4000);
+      } else if (task.status === 'queued') { task.status = 'cancelled'; configs.delete(task.id); persist(task); }
+    } finally { releaseTasks(); }
   });
   register('task:approve', (raw: unknown) => {
     const value = z.object({ taskId: uuid, approvalId: uuid, allow: z.boolean() }).strict().parse(raw);

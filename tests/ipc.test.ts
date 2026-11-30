@@ -465,9 +465,34 @@ test('main IPC creates linked runs, persists checkpoints before acknowledgement,
     let terminalOutput = '';
     for (let i = 0; i < 100 && !terminalOutput.includes('INPUT:hello'); i++) { terminalOutput = (await invoke('command:output', terminalTarget)).text; await new Promise(r => setTimeout(r, 10)); }
     assert.match(terminalOutput, /INPUT:hello/);
+    // 后台终端运行期间禁止回退预览或确认回退，且冲突时不应误消耗已生成的预览令牌
+    await fs.writeFile(path.join(root, 'a.txt'), 'before-bg-rollback');
+    const bgTargetTask = await invoke('task:submit', { projectId: project.id, prompt: 'bg rollback target' });
+    const bgDetail = await invoke('task:detail', bgTargetTask), bgWorker = workers.at(-1);
+    const bgChange = { ...change, id: randomUUID(), runId: bgDetail.currentRunId, before: 'before-bg-rollback', after: 'after-bg-rollback', afterVersion: version('after-bg-rollback') };
+    await fs.writeFile(path.join(root, 'a.txt'), 'after-bg-rollback');
+    bgWorker.emit('message', { type: 'checkpoint', runId: bgDetail.currentRunId, checkpoint: bgChange });
+    bgWorker.emit('message', { type: 'change', runId: bgDetail.currentRunId, change: { path: 'a.txt', before: 'before-bg-rollback', after: 'after-bg-rollback', patch: bgChange.patch }, checkpoint: { ...bgChange, state: 'written' } });
+    bgWorker.emit('message', { type: 'done', runId: bgDetail.currentRunId, status: 'completed' });
+    await assert.rejects(invoke('rollback:preview', { taskId: bgTargetTask, runId: bgDetail.currentRunId, path: 'a.txt' }), /后台终端/);
     await invoke('command:stop', terminalTarget);
     assert.equal((await invoke('task:detail', terminalTask)).runs.at(-1).commands[0].status, 'interrupted');
     await assert.rejects(invoke('command:input', { ...terminalTarget, text: 'late' }), /已结束/);
+    const gatedPreview = await invoke('rollback:preview', { taskId: bgTargetTask, runId: bgDetail.currentRunId, path: 'a.txt' });
+    const conflictTask = await invoke('task:submit', { projectId: project.id, prompt: 'temporary busy' });
+    const conflictRun = (await invoke('task:detail', conflictTask)).currentRunId;
+    await assert.rejects(invoke('rollback:confirm', gatedPreview.token), /运行中/);
+    workers.at(-1).emit('message', { type: 'done', runId: conflictRun, status: 'completed' });
+    await invoke('rollback:confirm', gatedPreview.token);
+    assert.equal(await fs.readFile(path.join(root, 'a.txt'), 'utf8'), 'before-bg-rollback');
+    // Worker 协议/状态非存储异常应仅失败本轮，不锁死队列，后续任务可正常启动
+    const protoFailTask = await invoke('task:submit', { projectId: project.id, prompt: 'protocol error' });
+    const protoWorker = workers.at(-1), protoRun = (await invoke('task:detail', protoFailTask)).currentRunId;
+    protoWorker.emit('message', { type: 'checkpoint', runId: protoRun, checkpoint: null });
+    assert.equal((await invoke('task:detail', protoFailTask)).status, 'failed');
+    const afterProtoTask = await invoke('task:submit', { projectId: project.id, prompt: 'still runs' });
+    assert.equal((await invoke('task:detail', afterProtoTask)).status, 'running');
+    workers.at(-1).emit('message', { type: 'done', runId: (await invoke('task:detail', afterProtoTask)).currentRunId, status: 'completed' });
     await fs.writeFile(path.join(root,'a.txt'),'review while closing');
     const closingTarget=await invoke('git:patch',{projectId:project.id,path:'a.txt'}), beforeClosing=workers.length;
     const closingSubmit=invoke('task:submit',{projectId:project.id,prompt:'must not start during exit',mode:'review',gitReview:{path:'a.txt',version:closingTarget.version}});
