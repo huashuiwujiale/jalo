@@ -167,3 +167,49 @@ test('worker bridges approved PTY launches and command status replies without sp
     await fs.rm(home, { recursive: true, force: true });
   }
 });
+
+test('worker rejects new approvals, checkpoints and managed commands after cancel arrives', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'jalo-cancel-worker-'));
+  const Module = require('node:module'), originalLoad = Module._load, originalPort = (process as any).parentPort;
+  const port = new EventEmitter() as any, events: any[] = [];
+  let finish: (value: any) => void;
+  const done = new Promise<any>(resolve => { finish = resolve; }), timeout = setTimeout(() => finish(undefined), 5000);
+  class Provider {
+    async list() { return [{ key: 'mock', toolUse: true, maxContext: 16384, instances: [{ id: 'mock', contextLength: 16384 }] }]; }
+    async generate(_messages: Message[], _tools: unknown, _signal: AbortSignal, _delta: unknown, forceTool?: string) {
+      return forceTool
+        ? { message: { role: 'assistant', content: null, tool_calls: [call('probe', 'capability_check', { ok: true })] }, finishReason: 'tool_calls' }
+        : { message: { role: 'assistant', content: 'done' }, finishReason: 'stop' };
+    }
+  }
+  let capturedOptions: any;
+  port.postMessage = (event: any) => { events.push(event); if (event.type === 'done') finish(event); };
+  Module._load = function(id: string, ...args: any[]) {
+    if (id === './providers') return { createProvider: () => new Provider() };
+    if (id === './tools') {
+      const mod = originalLoad.call(this, id, ...args);
+      const OriginalToolRegistry = mod.ToolRegistry;
+      return { ...mod, ToolRegistry: class extends OriginalToolRegistry { constructor(options: any) { super(options); capturedOptions = options; } } };
+    }
+    return originalLoad.call(this, id, ...args);
+  };
+  (process as any).parentPort = port;
+  try {
+    require('../engine/worker.ts');
+    port.emit('message', { data: { type: 'start', root: home, backupDir: path.join(home, 'backup'), settings: { ...defaults, model: 'mock' }, input: { projectId: 'p', model: 'mock', messages: [{ role: 'user', content: 'test' }], changes: [], run: { id: 'r', mode: 'execute', references: [] } } } });
+    const result = await done;
+    assert.equal(result?.status, 'completed');
+    // 取消到达后，再触发审批/检查点/托管命令回调均应立即结束而不挂起
+    port.emit('message', { data: { type: 'cancel' } });
+    const beforeCount = events.length;
+    assert.equal(await capturedOptions.approve({ id: 'a1', command: 'echo 1', cwd: home, timeout: 10 }), false);
+    await assert.rejects(capturedOptions.checkpoint({ id: 'c1', runId: 'r', path: 'a.txt', before: null, after: 'x', beforeVersion: null, afterVersion: 'v', patch: '', check: { status: 'skipped' }, state: 'prepared' }), /任务已停止/);
+    await assert.rejects(capturedOptions.managedCommand({ id: 'm1', command: 'echo 1', cwd: home, timeout: 10, tty: true }), /任务已停止/);
+    await assert.rejects(capturedOptions.commandStatus('cb5091bf-a040-44df-9192-99579ebc3b15'), /任务已停止/);
+    assert.equal(events.length, beforeCount);
+  } finally {
+    clearTimeout(timeout); Module._load = originalLoad; (process as any).parentPort = originalPort;
+    port.removeAllListeners(); delete require.cache[require.resolve('../engine/worker.ts')];
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});

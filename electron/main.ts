@@ -189,6 +189,8 @@ function pump() {
     progress(task, 'preparing');
     const payload = workerInput(task), messageUpdates = new MessagePatchReceiver(payload.archiveLength);
     const worker = utilityProcess.fork(path.join(__dirname, 'worker.cjs'), [], { serviceName: 'Jalo Task', stdio: 'pipe' });
+    // 消费标准输出管道，防止超过 64KB 缓冲区后子进程阻塞。
+    worker.stdout?.resume();
     active = { task, worker, pids: new Set() };
     diagnostics.record({ event: 'task_started', taskId: task.id, runId: task.currentRunId });
     worker.on('message', (event: WorkerEvent) => {
@@ -624,7 +626,7 @@ else {
     diagnostics.record({ event: 'app_start' });
     store = await Store.open(path.join(app.getPath('userData'), 'local-code.sqlite'));
     session = new SessionStore(path.join(app.getPath('userData'), 'ui-session.json'));
-    evaluation = new EvaluationController(store, () => utilityProcess.fork(path.join(__dirname, 'worker.cjs'), [], { serviceName: 'Jalo Model Evaluation', stdio: 'pipe' }), broadcast, app.getVersion());
+    evaluation = new EvaluationController(store, () => utilityProcess.fork(path.join(__dirname, 'worker.cjs'), [], { serviceName: 'Jalo Model Evaluation', stdio: 'ignore' }), broadcast, app.getVersion());
     tasks = [...new Map([...store.taskPage().tasks, ...store.busySummaries()].map(task => [task.id, task])).values()]; registerApi();
     Menu.setApplicationMenu(Menu.buildFromTemplate([{ label: 'Jalo', submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'quit', label: '退出' }] }, { label: '编辑', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] }, { label: '窗口', submenu: [{ role: 'minimize' }, { role: 'zoom' }] }]));
     await createWindow();

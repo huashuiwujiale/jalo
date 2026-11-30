@@ -26,9 +26,12 @@ const emit = (event: EngineEvent) => {
     if (patch) port.postMessage({ ...patch, runId });
   } else port.postMessage({ ...event, runId, ...(event.type === 'event' ? { event: { ...event.event, runId } } : {}) });
 };
-const approve = (approval: Approval) => new Promise<boolean>(resolve => {
-  pending = { id: approval.id, resolve }; emit({ type: 'approval', approval });
-});
+// 防止 cancel 先于异步校验到达时，新注册的审批或回调 Promise 永久挂起。
+const approve = (approval: Approval) => controller.signal.aborted
+  ? Promise.resolve(false)
+  : new Promise<boolean>(resolve => {
+      pending = { id: approval.id, resolve }; emit({ type: 'approval', approval });
+    });
 port.on('message', async ({ data }: any) => {
   if (data.type === 'command-result') { const pending = commandReplies.get(data.id); commandReplies.delete(data.id); if (data.error) pending?.reject(new Error(data.error)); else pending?.resolve(data.result); return; }
   if (data.type === 'steer') { if (!controller.signal.aborted && runId && data.runId === runId) steering.add(data.followup); return; }
@@ -78,7 +81,18 @@ port.on('message', async ({ data }: any) => {
       configured: configuredContext, maximum: model.maxContext, loaded: instance?.contextLength,
       effective: settings.contextLength, output: settings.maxTokens, provider: settings.provider,
     }));
-    const registry = new ToolRegistry({ managedCommand: approval => new Promise((resolve, reject) => { commandReplies.set(approval.id, { resolve, reject }); emit({ type: 'managed-command', approval }); }), commandStatus: commandId => new Promise((resolve, reject) => { const id = randomUUID(); commandReplies.set(id, { resolve, reject }); emit({ type: 'command-status', id, commandId }); }), root, backupDir, commandDirectory, signal: controller.signal, timeout: settings.commandTimeout, emit, approve, changes: input.changes, mode: run.mode, runId, reviewChanges: input.reviewChanges, checkpoint: change => new Promise<void>((resolve, reject) => { checkpoints.set(change.id, { resolve, reject }); emit({ type: 'checkpoint', checkpoint: change }); }) });
+    const registry = new ToolRegistry({
+      managedCommand: approval => controller.signal.aborted
+        ? Promise.reject(new Error('任务已停止'))
+        : new Promise((resolve, reject) => { commandReplies.set(approval.id, { resolve, reject }); emit({ type: 'managed-command', approval }); }),
+      commandStatus: commandId => controller.signal.aborted
+        ? Promise.reject(new Error('任务已停止'))
+        : new Promise((resolve, reject) => { const id = randomUUID(); commandReplies.set(id, { resolve, reject }); emit({ type: 'command-status', id, commandId }); }),
+      root, backupDir, commandDirectory, signal: controller.signal, timeout: settings.commandTimeout, emit, approve, changes: input.changes, mode: run.mode, runId, reviewChanges: input.reviewChanges,
+      checkpoint: change => controller.signal.aborted
+        ? Promise.reject(new Error('任务已停止'))
+        : new Promise<void>((resolve, reject) => { checkpoints.set(change.id, { resolve, reject }); emit({ type: 'checkpoint', checkpoint: change }); }),
+    });
     await new TaskRunner(provider, registry, settings, emit, controller.signal, () => steering.take()).run({ messages: input.messages });
   } catch (error) {
     emit({ type: 'done', status: controller.signal.aborted ? 'cancelled' : 'failed', error: controller.signal.aborted ? undefined : (error as Error).message });

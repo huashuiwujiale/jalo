@@ -132,3 +132,20 @@ test('v2 migration backs up the original database before adding reports and pres
     assert.deepEqual(await fs.readFile(path.join(home,backup)),bytes);
   } finally {store?.close();await fs.rm(home,{recursive:true,force:true});}
 });
+
+test('evaluation shutdown cleans up temporary directory even if worker never emits exit', async () => {
+  const records = new Map<string, EvaluationReport>(), workers: any[] = [];
+  const storage = { putEvaluation: (r: EvaluationReport) => records.set(r.id, structuredClone(r)), evaluations: () => [...records.values()].reverse() };
+  // 模拟进程退出时 kill 尚未异步触发 exit 事件的场景
+  const manager = new EvaluationController(storage, () => {
+    const worker = new EventEmitter() as any;
+    worker.sent = []; worker.postMessage = (m: any) => worker.sent.push(m); worker.kill = () => {};
+    workers.push(worker); return worker;
+  }, () => {}, 'test');
+  manager.start(config);
+  workers[0].emit('spawn');
+  const home = workers[0].sent[0].home;
+  await fs.access(home);
+  manager.shutdown();
+  await assert.rejects(fs.access(home));
+});

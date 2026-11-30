@@ -54,14 +54,15 @@ export class EvaluationController {
     entry.stopping = true; entry.worker?.postMessage({ type: 'cancel' });
     entry.stopTimer = setTimeout(() => this.finish('cancelled', '已停止实测'), 4000);
   }
-  shutdown() { if (this.active) this.finish('interrupted', '应用已退出，实测不会自动恢复'); }
-  private finish(status: EvaluationReport['status'], error?: string) {
+  shutdown() { if (this.active) this.finish('interrupted', '应用已退出，实测不会自动恢复', true); }
+  private finish(status: EvaluationReport['status'], error?: string, forceCleanup = false) {
     const entry = this.active; if (!entry) return;
     clearTimeout(entry.timer); clearTimeout(entry.stopTimer);
     endEvaluation(entry.report, status, error); this.active = undefined;
     this.latest = entry.report;
     entry.worker?.kill();
-    if (!entry.worker) { try { fs.rmSync(entry.home, { recursive: true, force: true }); } catch {} }
+    // 退出应用时 worker 的 exit 事件可能来不及触发，需同步清理临时目录。
+    if (!entry.worker || forceCleanup) { try { fs.rmSync(entry.home, { recursive: true, force: true }); } catch {} }
     try { this.store.putEvaluation(entry.report); }
     catch { entry.report.error = '实测结束，但报告保存失败，请检查磁盘空间和数据目录权限'; }
     this.changed();
