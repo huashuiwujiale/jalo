@@ -27,6 +27,16 @@ test('command log pages preserve UTF-8 and caps retain a separate error tail', a
     await assert.rejects(commandOutput(directory, linkId));
     const linked = path.join(home, 'commands', 'linked'); await fs.symlink(path.dirname(directory), linked);
     await assert.rejects(commandOutput(path.join(linked, 'run'), id), /目录/);
+
+    // 截断边界遇多字节 UTF-8 字符后，后续较短 ASCII 片段也不得跳过中段继续追加进日志文件
+    const boundaryId = randomUUID(), boundary = new CommandOutputWriter(directory, boundaryId, 4);
+    boundary.append('你你');
+    boundary.append('A');
+    boundary.close();
+    assert.equal(boundary.truncated, true);
+    assert.equal(boundary.bytes, 3);
+    assert.match(boundary.tail, /A$/);
+    assert.equal((await commandOutput(directory, boundaryId)).text, '你');
   } finally { await fs.rm(home, { recursive: true, force: true }); }
 });
 

@@ -354,7 +354,7 @@ export class ToolRegistry {
       const env = Object.fromEntries(['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'USER'].filter(k => process.env[k]).map(k => [k, process.env[k]!]));
       const child = spawn('/bin/zsh', ['-f', '-c', command], { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
       if (child.pid) this.options.emit({ type: 'process', pid: child.pid, running: true });
-      let output = '', tail = '', displayed = 0, totalBytes = 0, clipped = false, timedOut = false, failure: unknown, escalation: ReturnType<typeof setTimeout> | undefined;
+      let output = '', localTail = '', displayed = 0, totalBytes = 0, clipped = false, timedOut = false, failure: unknown, settled = false, escalation: ReturnType<typeof setTimeout> | undefined;
       const kill = (signal: NodeJS.Signals) => { if (child.pid) { try { process.kill(-child.pid, signal); } catch {} } };
       const stop = () => { kill('SIGTERM'); escalation ??= setTimeout(() => kill('SIGKILL'), 700); };
       const timer = setTimeout(() => { timedOut = true; stop(); }, this.options.timeout * 1000);
@@ -362,22 +362,29 @@ export class ToolRegistry {
       this.options.signal.addEventListener('abort', stop, { once: true });
       if (this.options.signal.aborted) stop();
       const append = (text: string) => {
-        totalBytes += Buffer.byteLength(text); output += text.slice(0, Math.max(0, 32000 - output.length)); tail = (tail + text).slice(-16000);
+        totalBytes += Buffer.byteLength(text); output += text.slice(0, Math.max(0, 32000 - output.length));
+        if (!log) localTail = (localTail + text).slice(-16000);
         const chunk = text.slice(0, Math.max(0, 32000 - displayed)); displayed += chunk.length;
         if (chunk) this.options.emit({ type: 'event', event: { id: randomUUID(), at: Date.now(), kind: 'output', text: chunk } });
         if (chunk.length < text.length) clipped = true;
         if (!failure) try { log?.append(text); } catch (error) { failure = error; stop(); }
       };
-      const stdout = new StringDecoder('utf8'), stderr = new StringDecoder('utf8');
-      child.stdout.on('data', data => append(stdout.write(data))); child.stderr.on('data', data => append(stderr.write(data)));
-      child.on('error', error => { failure = error; });
-      child.on('close', (code, signal) => { append(stdout.end()); append(stderr.end()); cleanup(); this.seen.clear(); this.readRanges.clear();
+      // 使用幂等结算函数，确保 spawn 触发 error（此时无 pid 且不会触发 close）时也能释放资源并结束 Promise。
+      const finalize = (code: number | null, signal: NodeJS.Signals | null) => {
+        if (settled) return;
+        settled = true;
+        append(stdout.end()); append(stderr.end()); cleanup(); this.seen.clear(); this.readRanges.clear();
         try { log?.close(); } catch (error) { failure ??= error; }
+        const tail = log ? log.tail : localTail;
         this.options.emit({ type: 'command', command: { ...record, status: signal || failure || this.options.signal.aborted ? 'interrupted' : 'completed', endedAt: Date.now(), exitCode: code ?? undefined, timedOut, totalBytes, outputBytes: log?.bytes, outputTruncated: log?.truncated, tail } });
         if (failure) reject(failure);
         else if (this.options.signal.aborted) reject(new Error('任务已停止'));
         else resolve(`退出码：${code}${timedOut ? '；命令超时，已终止' : ''}\n${clipped ? output.slice(0, 16000) + '\n[中段省略；可在命令日志查看]\n' + tail : output}`);
-      });
+      };
+      const stdout = new StringDecoder('utf8'), stderr = new StringDecoder('utf8');
+      child.stdout.on('data', data => append(stdout.write(data))); child.stderr.on('data', data => append(stderr.write(data)));
+      child.on('error', error => { failure ??= error; finalize(null, null); });
+      child.on('close', (code, signal) => finalize(code, signal));
     });
   }
 }

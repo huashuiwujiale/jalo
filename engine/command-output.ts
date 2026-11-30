@@ -26,6 +26,8 @@ export class CommandOutputWriter {
   }
   append(text: string) {
     const buffer = Buffer.from(text); this.totalBytes += buffer.length; this.tail = (this.tail + text).slice(-16000);
+    // 一旦触发大小截断（含剩余字节不足以容纳多字节 UTF-8 字符的情况），后续片段不再写入文件，避免跳过中段。
+    if (this.truncated) return;
     const remaining = Math.max(0, this.limit - this.bytes);
     const decoder = new StringDecoder('utf8'), content = buffer.length > remaining ? Buffer.from(decoder.write(buffer.subarray(0, remaining))) : buffer;
     let offset = 0;

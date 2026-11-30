@@ -203,3 +203,24 @@ test('real regex source is still editable as literal text', async () => {
     assert.equal(await fs.readFile(path.join(x.root, 'a.js'), 'utf8'), 'const r = /\\s*/;\n');
   } finally { await x.cleanup(); }
 });
+test('spawn error rejects immediately without hanging and emits interrupted command status', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'local-code-spawn-err-'));
+  const root = path.join(home, 'project'), subDir = path.join(root, 'gone'), events: EngineEvent[] = [];
+  await fs.mkdir(subDir, { recursive: true });
+  const sub = await fs.realpath(subDir);
+  try {
+    const tools = new ToolRegistry({
+      root, backupDir: path.join(home, 'backups'), commandDirectory: path.join(home, 'commands', 't', 'r'),
+      signal: new AbortController().signal, timeout: 10, emit: e => events.push(e),
+      approve: async () => { await fs.rm(sub, { recursive: true, force: true }); return true; },
+    });
+    await tools.init();
+    // 审批后、spawn 前子目录被删除时，spawn error 必须立即结束 Promise 并标记命令中断
+    const start = Date.now();
+    await assert.rejects((tools as any).command('printf ok', sub), /ENOENT/);
+    assert.ok(Date.now() - start < 2000);
+    const record = events.findLast(e => e.type === 'command');
+    assert.ok(record?.type === 'command');
+    assert.equal(record.command.status, 'interrupted');
+  } finally { await fs.rm(home, { recursive: true, force: true }); }
+});
