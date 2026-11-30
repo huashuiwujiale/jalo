@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { SessionStore } from '../electron/session';
-import { emptySession, emptyView, rememberView, restoreView, viewKey } from '../shared/session';
+import { emptySession, emptyView, maxSessionViews, rememberView, restoreView, viewKey } from '../shared/session';
 import type { Snapshot, Task } from '../shared/types';
 
 test('model choices remain isolated by chat; legacy chats inherit their last model and new drafts follow the default', () => {
@@ -91,4 +91,30 @@ test('corrupt sessions preserve originals, and failed disk saves keep the in-mem
     await assert.rejects(failing.save(view),/草稿保存失败/);
     assert.equal(failing.read().state.views[viewKey(view.projectId,'')].prompt,'保留草稿');
   }finally{await fs.rm(home,{recursive:true,force:true});}
+});
+
+test('rememberView enforces LRU capacity and prioritizes retaining non-empty drafts', () => {
+  const state = emptySession(), p = randomUUID();
+  const keptId = randomUUID();
+  rememberView(state, { ...emptyView(p, keptId), prompt: '重要草稿' });
+  for (let i = 0; i < maxSessionViews + 10; i++) {
+    rememberView(state, emptyView(p, randomUUID()));
+  }
+  assert.equal(Object.keys(state.views).length, maxSessionViews);
+  assert.equal(state.views[viewKey(p, keptId)]?.prompt, '重要草稿');
+});
+
+test('async session save and synchronous flush preserve latest draft without leaving tmp files', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'jalo-session-async-'));
+  try {
+    const file = path.join(home, 'ui-session.json'), store = new SessionStore(file), p = randomUUID(), t = randomUUID();
+    const pending = store.save({ ...emptyView(p, t), prompt: '异步旧版' });
+    await new Promise(r => setTimeout(r, 205));
+    store.update({ ...emptyView(p, t), prompt: '同步最新' });
+    store.flush();
+    await pending;
+    assert.equal(store.selectedTaskId(), t);
+    assert.equal(new SessionStore(file).read().state.views[viewKey(p, t)].prompt, '同步最新');
+    assert.deepEqual(await fs.readdir(home), ['ui-session.json']);
+  } finally { await fs.rm(home, { recursive: true, force: true }); }
 });

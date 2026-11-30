@@ -138,7 +138,7 @@ export interface Api {
   listDirectory(input: { projectId: string; path: string }): Promise<{ entries: { path: string; name: string; directory: boolean }[]; truncated: boolean }>;
   previewFile(input: { projectId: string; path: string; startLine?: number }): Promise<FilePage>;
   referenceFile(input: { projectId: string; path: string }): Promise<FileReference>;
-  runChanges(taskId: string, runId: string): Promise<RunChange[]>;
+  runChanges(taskId: string, runId: string): Promise<RunChangeView[]>;
   previewRollback(taskId: string, runId: string, path: string): Promise<RollbackPreview>;
   confirmRollback(token: string): Promise<void>;
   stop(taskId: string): Promise<void>;

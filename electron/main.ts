@@ -114,7 +114,7 @@ const updates = new UpdateBatch((ids, global, sequence) => ({ sequence, catalogV
   update => { if (win && !win.isDestroyed()) win.webContents.send('app:update', update); });
 const replies = new ReplyStream(frame => { if (win && !win.isDestroyed()) win.webContents.send('task:delta', frame); });
 function snapshot(): Snapshot {
-  const recent = store.taskPage().tasks, selected = session?.read().state.selected.taskId;
+  const recent = store.taskPage().tasks, selected = session?.selectedTaskId();
   if (selected && !recent.some(t => t.id === selected)) { try { recent.push(findSummary(selected)); } catch {} }
   const merged = new Map([...recent, ...tasks.filter(t => busyStatuses.includes(t.status))].map(t => [t.id, summary(t)]));
   return { sequence: updates.sequence, catalogVersion, projects: store.projects(), tasks: [...merged.values()], settings: settings(), activeId: active?.task.id, evaluations: evaluation?.reports() || [] }; }
@@ -421,12 +421,12 @@ function registerApi() {
   });
   register('task:summary', (raw: unknown) => summary(findSummary(uuid.parse(raw))));
   register('tasks:page', (raw: unknown) => {
-    const input = z.object({ projectId: uuid.optional(), archived: z.boolean().optional(), query: z.string().max(100000).optional(), limit: z.number().int().min(1).max(100).optional(), cursor: z.object({ createdAt: z.number().int().nonnegative(), id: z.string().min(1).max(200) }).strict().optional() }).strict().parse(raw);
+    const input = z.object({ projectId: uuid.optional(), archived: z.boolean().optional(), query: z.string().max(2000).optional(), limit: z.number().int().min(1).max(100).optional(), cursor: z.object({ createdAt: z.number().int().nonnegative(), id: z.string().min(1).max(200) }).strict().optional() }).strict().parse(raw);
     const page = store.taskPage(input);
     return { ...page, tasks: page.tasks.map(summary) };
   });
   register('tasks:search', (raw: unknown) => {
-    const input = z.object({ projectId: uuid, archived: z.boolean(), query: z.string().max(100000) }).strict().parse(raw);
+    const input = z.object({ projectId: uuid, archived: z.boolean(), query: z.string().max(2000) }).strict().parse(raw);
     const resident = [...residentTasks.values()], ids = new Set(store.search(input.projectId, input.archived, input.query));
     for (const task of resident) ids.delete(task.id);
     for (const id of searchTaskIds(resident, input.projectId, input.archived, input.query)) ids.add(id);
@@ -504,7 +504,7 @@ function registerApi() {
     const change = changes.find(change => change.path === v.path); if (!change) throw new Error('修改记录不存在');
     return { patch: change.patch, version: changeView(change).patchVersion };
   });
-  register('runs:changes', (raw: unknown) => { const v = z.object({ taskId: uuid, runId: uuid }).strict().parse(raw); return locateRun(v.taskId, v.runId).run.changes; });
+  register('runs:changes', (raw: unknown) => { const v = z.object({ taskId: uuid, runId: uuid }).strict().parse(raw); return locateRun(v.taskId, v.runId).run.changes.map(changeView); });
   register('rollback:preview', async (raw: unknown) => {
     const v = z.object({ taskId: uuid, runId: uuid, path: z.string().min(1).max(1024) }).strict().parse(raw);
     const { task, run } = locateRun(v.taskId, v.runId);

@@ -9,9 +9,28 @@ export type SessionView = z.infer<typeof viewSchema>;
 export interface SessionState { version: 1; selected: z.infer<typeof selectionSchema>; projectTasks: Record<string,string>; views: Record<string,SessionView> }
 export const emptySession = (): SessionState => ({ version:1, selected:{projectId:'',taskId:''}, projectTasks:{}, views:{} });
 export const viewKey = (projectId: string, taskId: string) => `${projectId}:${taskId || 'new'}`;
+export const maxSessionViews = 200;
 export function emptyView(projectId: string, taskId = ''): SessionView { return { projectId, taskId, prompt:'', mode:'execute', references:[], runId:'', tab:'changes', scroll:{top:0,follow:true,expanded:[]} }; }
 export function rememberView(state: SessionState, view: SessionView) {
-  state.views[viewKey(view.projectId,view.taskId)] = structuredClone(view);
+  const key = viewKey(view.projectId, view.taskId);
+  // 刷新访问顺序，超过上限时优先淘汰无草稿、无引用的最旧视图。
+  delete state.views[key];
+  state.views[key] = structuredClone(view);
+  const keys = Object.keys(state.views);
+  if (keys.length > maxSessionViews) {
+    let excess = keys.length - maxSessionViews;
+    for (const candidate of keys) {
+      if (excess <= 0 || candidate === key) break;
+      const entry = state.views[candidate];
+      if (!entry.prompt && !entry.references.length) { delete state.views[candidate]; excess--; }
+    }
+    if (excess > 0) {
+      for (const candidate of Object.keys(state.views)) {
+        if (excess <= 0 || candidate === key) break;
+        delete state.views[candidate]; excess--;
+      }
+    }
+  }
   state.selected = { projectId:view.projectId, taskId:view.taskId };
   if(view.projectId) state.projectTasks[view.projectId] = view.taskId;
 }

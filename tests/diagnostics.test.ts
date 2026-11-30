@@ -12,14 +12,18 @@ async function fixture(fn: (home: string) => Promise<void>) { const home=await f
 test('diagnostics persist only allowlisted metadata and omit task contents and raw errors', async () => fixture(async home => {
   const log=new DiagnosticLog(home), id=randomUUID();
   log.record({event:'task_phase',taskId:id,phase:'tool',tool:'read_file',step:2,token:'secret-token',text:'source-code'} as any);
+  log.record({event:'task_phase',taskId:id,phase:'tool',tool:'command_status',step:3});
+  log.record({event:'ipc_error',channel:'task:resume',errorCategory:errorCategory('timeout')});
+  log.record({event:'ipc_error',channel:'command:input',errorCategory:errorCategory('EPERM')});
   log.record({event:'ipc_error',channel:'secret-channel',errorCategory:errorCategory('HTTP 401 secret-token')});
   const raw=await fs.readFile(path.join(log.directory,'diagnostics.jsonl'),'utf8');
   assert.doesNotMatch(raw,/secret-token|source-code|secret-channel/);assert.match(raw,/read_file/);
+  assert.match(raw,/command_status/);assert.match(raw,/task:resume/);assert.match(raw,/command:input/);
   const task: Task = { id,projectId:'project-secret',title:'private-title',status:'failed',model:'private-model',createdAt:1,
     messages:[{role:'user',content:'private-prompt'}],events:[{id:'e',at:1,kind:'output',text:'private-command'}],changes:[{path:'private.vue',before:'private-source',after:'private-result',patch:'private-patch'}],error:'HTTP 401 secret-token' };
   const report=diagnosticReport(info,[task],log), json=JSON.stringify(report);
   for(const secret of ['secret-token','private-title','private-model','private-prompt','private-command','private.vue','private-source','private-result','private-patch','secret-data','project-secret']) assert.ok(!json.includes(secret),secret);
-  assert.equal(report.tasks[0].errorCategory,'authentication');assert.equal(report.logs.entries.length,2);
+  assert.equal(report.tasks[0].errorCategory,'authentication');assert.equal(report.logs.entries.length,5);
   assert.equal((await fs.stat(path.join(log.directory,'diagnostics.jsonl'))).mode&0o777,0o600);
   assert.equal(new DiagnosticLog(home).read().entries[0].taskId,id);
 }));

@@ -31,15 +31,22 @@ const entrySchema = z.object({
   taskId: z.string().uuid().optional(), runId: z.string().uuid().optional(),
   status: status.optional(), errorCategory: category.optional(),
   phase: z.enum(['queued','preparing','connecting','loading','probing','waiting_model','generating','tool','approval','command','stopping']).optional(),
-  tool: z.enum(['find_vue_elements','edit_vue_element','list_directory','search_files','read_file','write_file','edit_file','replace_lines','run_command','show_changes']).optional().catch(undefined),
+  tool: z.enum(['find_vue_elements','edit_vue_element','list_directory','search_files','read_file','write_file','edit_file','replace_lines','command_status','run_command','show_changes']).optional().catch(undefined),
   step: z.number().int().min(0).max(100).optional(), exitCode: z.number().int().optional(),
-  channel: z.enum(['settings:save','models:list','models:load','models:unload','task:submit','task:stop','task:approve','task:rename','task:archive','files:search','files:list','files:preview','rollback:preview','rollback:confirm','project:add','project:remove','app:open-data','app:export-diagnostics']).optional().catch(undefined),
+  channel: z.enum([
+    'session:load','session:save','evaluation:start','evaluation:stop','app:snapshot','app:info','app:open-link','app:copy-text','app:open-data','app:export-diagnostics',
+    'project:add','project:remove','task:rename','task:archive','task:detail','task:summary','tasks:page','tasks:search','task:events',
+    'settings:save','models:list','models:load','models:unload','files:search','files:list','files:preview','files:reference',
+    'git:status','git:patch','runs:plan','runs:changes','changes:patch','command:input','command:stop','command:resize','command:output',
+    'rollback:preview','rollback:confirm','task:submit','task:continuation','task:resume','task:followup','task:followup-cancel','task:followup-run','task:stop','task:approve',
+  ]).optional().catch(undefined),
 });
 type Entry = z.infer<typeof entrySchema>;
 export const LOG_LIMIT = 512 * 1024;
 export class DiagnosticLog {
   readonly directory: string;
   available = true;
+  private dirReady = false;
   private startup?: (failed?: boolean) => void;
   private generations = new Map<string, (failed?: boolean) => void>();
   constructor(dataDirectory: string) { this.directory = path.join(dataDirectory, 'logs'); }
@@ -55,18 +62,21 @@ export class DiagnosticLog {
     if (data.runId && data.event === 'task_finished') { this.generations.get(data.runId)?.(true); this.generations.delete(data.runId); }
     try {
       const entry = entrySchema.parse({ ...data, at: Date.now() });
-      fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+      // 仅首次或恢复后创建日志目录，减少常规写入的同步 stat/mkdir 调用。
+      if (!this.dirReady) { fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 }); this.dirReady = true; }
       const file = path.join(this.directory, 'diagnostics.jsonl');
       const line = JSON.stringify(entry) + '\n';
-      if (fs.existsSync(file)) {
+      try {
         const stat = fs.lstatSync(file);
         if (!stat.isFile() || stat.nlink !== 1) throw new Error('Invalid log file');
         if (stat.size + Buffer.byteLength(line) > LOG_LIMIT) fs.renameSync(file, path.join(this.directory, 'diagnostics.1.jsonl'));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
       }
       const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW, 0o600);
       try { fs.fchmodSync(fd, 0o600); fs.writeSync(fd, line); } finally { fs.closeSync(fd); }
       this.available = true;
-    } catch { this.available = false; } // Logging failures must not interrupt a task or a file checkpoint.
+    } catch { this.dirReady = false; this.available = false; } // 日志失败不影响任务执行与检查点写入。
   }
   read() {
     const entries: Entry[] = []; let incomplete = !this.available;
