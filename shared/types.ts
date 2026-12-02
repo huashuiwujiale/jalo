@@ -32,7 +32,8 @@ export interface FileReference { projectId: string; path: string; startLine: num
 export interface CapturedReference extends FileReference { content: string }
 export interface FilePage { path: string; version: string; totalLines: number; startLine: number; endLine: number; content: string; hasMore: boolean }
 export interface CheckResult { path: string; status: 'passed' | 'failed' | 'skipped'; parser: string; message: string; at: number; version: string }
-export interface RunChange extends Change { id: string; runId: string; beforeVersion: string | null; afterVersion: string; check: CheckResult; state: 'prepared' | 'written' | 'reverted' | 'uncertain'; revertedAt?: number }
+interface WriteCheckpoint extends Change { id: string; runId: string; beforeVersion: string | null; afterVersion: string; check: CheckResult; state: 'prepared' | 'written' | 'reverted' | 'uncertain'; revertedAt?: number }
+export interface RunChange extends WriteCheckpoint { pendingWrite?: WriteCheckpoint }
 export interface CommandSession { tty?: boolean; background?: boolean; id: string; command: string; cwd: string; startedAt: number; endedAt?: number; status: 'running' | 'completed' | 'interrupted'; exitCode?: number; timedOut?: boolean; totalBytes?: number; outputBytes?: number; outputTruncated?: boolean; tail?: string }
 export interface CommandOutputPage { text: string; next: number; totalBytes: number; hasMore: boolean }
 export interface GitFile { path: string; originalPath?: string; index: string; workingTree: string }
@@ -66,7 +67,7 @@ export interface TaskSummary extends Pick<Task, 'id' | 'projectId' | 'title' | '
 export interface TaskQuery { projectId?: string; archived?: boolean; query?: string; limit?: number; cursor?: { createdAt: number; id: string } }
 export interface TaskPage { tasks: TaskSummary[]; next?: { createdAt: number; id: string }; counts: [number, number] }
 export interface ChangeView { path: string; changed: boolean; patchVersion: string }
-export interface RunChangeView extends ChangeView, Pick<RunChange, 'id' | 'runId' | 'state' | 'check' | 'revertedAt'> {}
+export interface RunChangeView extends ChangeView, Pick<RunChange, 'id' | 'runId' | 'state' | 'check' | 'revertedAt'> { hasPendingWrite?: boolean }
 export interface RunView extends Omit<Run, 'references' | 'changes' | 'planText' | 'gitReview' | 'handoff' | 'continuation'> { hasHandoff?: boolean; continuation?: { runId: string }; gitReview?: GitReview; references: FileReference[]; changes: RunChangeView[]; hasPlan: boolean }
 export interface StreamState { taskId: string; runId: string; version: number; text: string; ended: boolean }
 export interface StreamFrame extends Omit<StreamState, 'ended'> { kind: 'reset' | 'append' | 'end'; offset: number }

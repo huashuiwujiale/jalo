@@ -23,7 +23,7 @@ import { SettingsService } from './settings-service';
 import { createProvider } from '../engine/providers';
 import { submitSchema, thinkingSchema } from '../shared/validation';
 import { linkedPlanContext, pageTaskEvents } from '../shared/task-history';
-import { changeView, searchTaskIds, taskDetail, taskSummary } from '../shared/task-wire';
+import { changeView, markUnverifiedWrites, searchTaskIds, taskDetail, taskSummary } from '../shared/task-wire';
 import { ReplyStream, UpdateBatch } from './ipc-updates';
 import { fileNameIndex } from '../engine/file-search';
 import { webLink } from '../shared/markdown';
@@ -82,6 +82,7 @@ function syncRun(task: Task) { const run = currentRun(task); if (run) { run.stat
 function sealRun(task: Task, reason: StopReason) {
   syncRun(task); const run = currentRun(task); if (!run) return;
   for (const command of run.commands || []) if (command.status === 'running' && !commands.owns(command.id)) { command.status = 'interrupted'; command.endedAt = Date.now(); }
+  markUnverifiedWrites(run);
   run.stopReason = reason; run.handoff = captureContinuation(task, run, reason);
 }
 function progress(task: Task, phase: Progress['phase']) { const run = currentRun(task); if (run) { run.progress = { ...run.progress, phase, since: Date.now(), endedAt: undefined }; diagnostics.record({ event: 'task_phase', taskId: task.id, runId: run.id, phase }); } }
@@ -262,7 +263,14 @@ function pump() {
         if (event.type === 'checkpoint') {
           if (!run || run.mode !== 'execute' || event.checkpoint.runId !== run.id) return;
           const index = run.changes.findIndex(c => c.path === event.checkpoint.path);
-          if (index < 0) run.changes.push(event.checkpoint); else run.changes[index] = event.checkpoint;
+          if (index < 0) run.changes.push(event.checkpoint);
+          else {
+            const previous = run.changes[index];
+            // Retain the last verified write until this candidate is verified too.
+            run.changes[index] = previous.state === 'written'
+              ? { ...previous, pendingWrite: event.checkpoint }
+              : event.checkpoint;
+          }
           try {
             persist(task);
             if (active?.worker === worker) worker.postMessage({ type: 'checkpoint-ack', id: event.checkpoint.id });
@@ -524,6 +532,7 @@ function registerApi() {
       await restoreFile(projectById(task.projectId).path, change, path.join(app.getPath('userData'), 'recovery', run.id));
       fileNameIndex.clear(projectById(task.projectId).path);
       change.state = 'reverted'; change.revertedAt = Date.now();
+      delete change.pendingWrite;
       const total = task.changes.find(c => c.path === change.path);
       if (total && total.after === change.after) {
         if (change.before === null || total.before === change.before) task.changes = task.changes.filter(c => c !== total);

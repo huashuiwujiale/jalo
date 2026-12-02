@@ -128,6 +128,7 @@ test('BOM survives first-line edits and full writes, and backups and rollback re
     assert.deepEqual(await fs.readFile(full), Buffer.from('\uFEFF{}\r\n'));
 
     const final = Buffer.from('\uFEFF{"done":true}\r\n');
+    await x.tools.execute('read_file', { path: file });
     await x.tools.execute('write_file', { path: file, content: '{"done":true}\r\n' });
     assert.deepEqual(await fs.readFile(full), final);
     assert.match(await x.tools.execute('write_file', { path: file, content: final.toString('utf8') }), /未改变/);

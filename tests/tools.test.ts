@@ -119,6 +119,33 @@ test('read-before-edit, external conflict, isolated baseline and durable origina
     await assert.rejects(x.tools.execute('write_file', { path: 'file.txt', content: 'other' }), /新任务/);
   } finally { await x.cleanup(); }
 });
+test('whole-file replacement requires every page from the current version', async () => {
+  const x = await setup();
+  try {
+    const file = 'paged.txt', full = path.join(x.root, file);
+    await fs.writeFile(full, 'one\ntwo\nthree\nfour');
+    const read = (startLine: number, lines: number) => x.tools.execute('read_file', { path: file, startLine, lines });
+    const replace = () => x.tools.execute('write_file', { path: file, content: 'replacement' });
+    await read(5, 1);
+    await assert.rejects(replace(), /第 1 行/);
+    await read(3, 2);
+    await assert.rejects(replace(), /第 1 行/);
+    await fs.writeFile(full, 'one\ntwo\nchanged\nfour');
+    await read(1, 2);
+    await assert.rejects(replace(), /第 3 行/);
+    assert.equal(await fs.readFile(full, 'utf8'), 'one\ntwo\nchanged\nfour');
+    await read(3, 2);
+    await replace();
+    assert.equal(await fs.readFile(full, 'utf8'), 'replacement');
+
+    const other = path.join(x.root, 'vanished.txt');
+    await fs.writeFile(other, 'original');
+    await x.tools.execute('read_file', { path: 'vanished.txt' });
+    await fs.rename(other, path.join(x.root, 'renamed.txt'));
+    await assert.rejects(x.tools.execute('write_file', { path: 'vanished.txt', content: 'replacement' }), /外部修改/);
+    await assert.rejects(fs.access(other), { code: 'ENOENT' });
+  } finally { await x.cleanup(); }
+});
 test('nested AGENTS instructions gate edits before they happen', async () => {
   const x = await setup();
   try {

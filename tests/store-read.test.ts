@@ -114,6 +114,8 @@ test('v5 migration backs up original bytes and only unfinished tasks hydrate on 
     const completed = task('completed'), interrupted = task('interrupted');
     interrupted.status = 'waiting'; interrupted.approval = { id: 'approval', command: 'node --version', cwd: home, timeout: 1 };
     interrupted.runs![0].status = 'running'; interrupted.runs![0].changes[0].state = 'prepared';
+    const written = { ...interrupted.runs![0].changes[0], id: 'written', path: 'b.txt', state: 'written' as const };
+    interrupted.runs![0].changes.push({ ...written, pendingWrite: { ...written, state: 'prepared', after: 'pending', afterVersion: 'pending' } });
     interrupted.runs![0].progress = { phase: 'approval', since: 1 };
     store.putTask(completed); store.putTask(interrupted); store.close(); store = undefined;
     const db = new DatabaseSync(file);
@@ -130,6 +132,9 @@ test('v5 migration backs up original bytes and only unfinished tasks hydrate on 
     assert.equal(recovered.status, 'interrupted'); assert.equal(recovered.approval, undefined);
     assert.equal(recovered.runs![0].status, 'interrupted'); assert.ok(recovered.runs![0].progress!.endedAt);
     assert.equal(recovered.runs![0].changes[0].state, 'uncertain');
+    assert.equal(recovered.runs![0].changes[1].state, 'written');
+    assert.equal(recovered.runs![0].changes[1].after, written.after);
+    assert.equal(recovered.runs![0].changes[1].pendingWrite?.state, 'uncertain');
     store.putTask(interrupted); store.close(); store = undefined; reads.length = 0;
     store = await Store.open(file); assert.deepEqual(reads, [interrupted.id]);
     assert.equal(store.detail(interrupted.id).runs[0].changes[0].state, 'uncertain');

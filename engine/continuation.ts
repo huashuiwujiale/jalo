@@ -21,7 +21,8 @@ function activeSegmentRuns(task: Task, run: Run) {
 export function captureContinuation(task: Task, run: Run, reason: StopReason): ContinuationCheckpoint {
   const { runs, start, ids } = activeSegmentRuns(task, run);
   const files = new Map<string, ContinuationCheckpoint['files'][number]>();
-  for (const round of runs) for (const change of round.changes) {
+  for (const round of runs) for (const recorded of round.changes) {
+    const change = recorded.pendingWrite ?? recorded;
     files.delete(change.path);
     files.set(change.path, { path: change.path, state: change.state, version: change.state === 'reverted' ? change.beforeVersion : change.afterVersion });
   }

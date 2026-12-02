@@ -25,7 +25,7 @@ const specs = {
   list_directory: { description: '列出项目内目录；最多 200 项。', schema: z.object({ path: relative.default('.') }).strict() },
   search_files: { description: '按文件名或文本字面量搜索项目，遵守 .gitignore，忽略依赖目录及符号链接。可按 path 目录和 extensions 扩展名过滤。', schema: z.object({ query: z.string().min(1).max(200), mode: z.enum(['name', 'content']), path: relative.default('.'), extensions: z.array(z.string().regex(/^[a-zA-Z0-9]+$/)).max(10).optional() }).strict() },
   read_file: { description: '读取 UTF-8 文本并建立修改前的版本检查。大文件可分页读取。', schema: z.object({ path: relative, startLine: z.number().int().min(1).default(1), lines: z.number().int().min(1).max(400).default(200) }).strict() },
-  write_file: { description: '创建或替换 UTF-8 文件。修改现有文件前必须 read_file；遇到外部修改须重新读取。', schema: z.object({ path: relative, content: str }).strict() },
+  write_file: { description: '创建或整体替换 UTF-8 文件。替换前必须用 read_file 读完当前版本的所有分页；局部修改使用 edit_file 或 replace_lines。', schema: z.object({ path: relative, content: str }).strict() },
   edit_file: { description: '精确原文替换，不支持正则。必须先 read_file。oldText 保留原有空格与换行，不包含显示用行号。存在多处相同文本时，同时传 startLine/endLine 限定已读取的目标行范围，范围内仍须唯一匹配。', schema: z.object({ path: relative, oldText: str.min(1).describe('直接复制文件原文，不要添加正则转义或行号'), newText: str, startLine: z.number().int().min(1).optional(), endLine: z.number().int().min(1).optional() }).strict().refine(a => (a.startLine === undefined && a.endLine === undefined) || (a.startLine !== undefined && a.endLine !== undefined && a.endLine >= a.startLine), 'startLine 和 endLine 必须同时传入，且 endLine 不小于 startLine') },
   replace_lines: { description: '按最近一次 read_file 已完整显示的行号替换整行，包含 startLine 和 endLine。删除代码块时优先使用；newText 为空字符串表示删除。无需复制 oldText，替换内容须自行保留正确缩进。每次修改后必须重新读取才能再次按行编辑。', schema: z.object({ path: relative, startLine: z.number().int().min(1), endLine: z.number().int().min(1), newText: str }).strict().refine(a => a.endLine >= a.startLine, 'endLine 不得小于 startLine') },
   command_status: { description: '查看本任务已批准的命令会话状态与末尾输出。后台启动不代表完成；根据返回状态判断。', schema: z.object({ commandId: z.string().uuid() }).strict() },
@@ -70,6 +70,7 @@ export class ToolRegistry {
   private seen = new Map<string, string>();
   private vueTargets = new Map<string, { version: string; selector: string; start: number; end: number }>();
   private readRanges = new Map<string, { start: number; end: number }>();
+  private readCoverage = new Map<string, { version: string; ranges: { start: number; end: number }[] }>();
   private instructions = new Map<string, string>();
   private changes = new Map<string, Change>();
   private successfulTools = new Set<string>();
@@ -171,7 +172,7 @@ export class ToolRegistry {
         if (matches.length !== 1 || matches[0].start !== target.start || matches[0].end !== target.end) throw new EditMatchError(args.path, '元素不是唯一匹配，请收窄条件重新查找');
         const content = source.slice(0, target.start) + args.newText + source.slice(target.end);
         // Reuse all existing version, syntax, backup, checkpoint and write verification gates.
-        result = await this.write(args.path, { content }, false);
+        result = await this.write(args.path, { content }, 'edit_vue_element');
         this.vueTargets.delete(full);
       }
     } else if (name === 'list_directory') {
@@ -187,7 +188,8 @@ export class ToolRegistry {
       if (truncated) result += '\n结果已截断';
     } else if (name === 'read_file') {
       const full = await this.resolve(args.path), text = await this.read(full);
-      this.seen.set(full, hash(text));
+      const fileVersion = hash(text);
+      this.seen.set(full, fileVersion);
       const lines = withoutUtf8Bom(text).split('\n');
       const displayed: string[] = []; let length = 0;
       for (let i = args.startLine - 1; i < Math.min(lines.length, args.startLine - 1 + args.lines); i++) {
@@ -195,10 +197,17 @@ export class ToolRegistry {
         if (length + line.length + 1 > 24000) break;
         displayed.push(line); length += line.length + 1;
       }
-      this.readRanges.set(full, { start: args.startLine, end: args.startLine + displayed.length - 1 });
-      result = `共 ${lines.length} 行；版本 ${hash(text).slice(0, 12)}。下列行号仅供定位，不属于原文。删除整段代码优先使用 replace_lines，newText 传空字符串。edit_file 使用精确原文，不支持正则。\n${displayed.join('\n')}${displayed.length < Math.min(args.lines, Math.max(0, lines.length - args.startLine + 1)) ? '\n输出已截断，只能按行编辑上方完整显示的行。' : ''}`;
+      const range = { start: args.startLine, end: args.startLine + displayed.length - 1 };
+      this.readRanges.set(full, range);
+      let coverage = this.readCoverage.get(full);
+      if (coverage?.version !== fileVersion) {
+        coverage = { version: fileVersion, ranges: [] };
+        this.readCoverage.set(full, coverage);
+      }
+      if (displayed.length) coverage.ranges.push(range);
+      result = `共 ${lines.length} 行；版本 ${fileVersion.slice(0, 12)}。下列行号仅供定位，不属于原文。删除整段代码优先使用 replace_lines，newText 传空字符串。edit_file 使用精确原文，不支持正则。\n${displayed.join('\n')}${displayed.length < Math.min(args.lines, Math.max(0, lines.length - args.startLine + 1)) ? '\n输出已截断，只能按行编辑上方完整显示的行。' : ''}`;
     } else if (name === 'write_file' || name === 'edit_file' || name === 'replace_lines') {
-      result = await this.write(args.path, args, name !== 'write_file', name === 'replace_lines');
+      result = await this.write(args.path, args, name);
     } else if (name === 'search_files') {
       const results: string[] = [], budget = { maxEntries: 3000, visited: 0, truncated: false };
       const needle = args.query.toLowerCase(), signal = this.options.signal;
@@ -239,12 +248,14 @@ export class ToolRegistry {
     if (!result.startsWith('用户拒绝了该命令')) this.successfulTools.add(name);
     return instructions ? `${instructions}${instructionDivider}${result}` : result;
   }
-  private async write(input: string, args: any, edit: boolean, lineEdit = false) {
+  private async write(input: string, args: any, kind: 'write_file' | 'edit_file' | 'replace_lines' | 'edit_vue_element') {
     const full = await this.resolve(input);
     if (this.blocked.has(full)) throw new EditMatchError(input, '原文件已有语法错误，本轮已暂停此文件自动写入，请人工修复后重新提交');
     let before: string | null = null;
     try { before = await this.read(full); } catch (e) { if (!isMissing(e)) throw e; }
-    if (before !== null && this.seen.get(full) !== hash(before)) throw new Error('文件尚未读取或被外部修改，请重新 read_file 后再编辑');
+    const beforeVersion = before === null ? undefined : hash(before);
+    if (this.seen.get(full) !== beforeVersion) throw new Error('文件尚未读取或被外部修改，请重新 read_file 后再编辑');
+    const edit = kind === 'edit_file' || kind === 'replace_lines';
     if (edit && before === null) throw new Error('文件不存在，请使用 write_file 创建');
     if (before !== null && (await fs.stat(full)).nlink > 1) throw new Error('不修改具有多个硬链接的文件');
     let after: string = args.content;
@@ -257,7 +268,7 @@ export class ToolRegistry {
       }
       const start = starts[(args.startLine ?? 1) - 1];
       const end = args.endLine === undefined ? original.length : (starts[args.endLine] ?? original.length);
-      if (lineEdit) {
+      if (kind === 'replace_lines') {
         const readRange = this.readRanges.get(full);
         if (!readRange || args.startLine < readRange.start || args.endLine > readRange.end || start === end) {
           throw new Error('replace_lines 只能编辑最近一次 read_file 完整显示的非空行范围。请重新读取目标行后再修改。');
@@ -294,6 +305,19 @@ export class ToolRegistry {
     const rel = path.relative(this.root, full);
     if (this.changes.has(rel) && this.changes.get(rel)!.after !== before) throw new Error('本任务已修改的文件又被外部更改。为避免混入他人改动，请在新任务中继续编辑该文件。');
     if (after === before) return `文件内容未改变：${rel}`;
+    if (kind === 'write_file' && before !== null) {
+      const coverage = this.readCoverage.get(full);
+      let nextLine = 1;
+      if (coverage && coverage.version === beforeVersion) {
+        for (const range of coverage.ranges.sort((a, b) => a.start - b.start)) {
+          if (range.start > nextLine) break;
+          nextLine = Math.max(nextLine, range.end + 1);
+        }
+      }
+      if (nextLine <= before.split('\n').length) {
+        throw new Error(`整体替换前必须完整读取当前版本。请从第 ${nextLine} 行继续 read_file，或使用 edit_file / replace_lines 局部修改。`);
+      }
+    }
     let vueMajor: 2 | 3 | undefined;
     if (rel.endsWith('.vue')) {
       // Read dependency declarations only. Do not import any project package.
@@ -346,8 +370,12 @@ export class ToolRegistry {
     } finally { await fs.unlink(temp).catch(() => {}); }
     if (await this.read(await this.resolve(input)) !== after) throw new Error('写入后核对失败，请检查磁盘内容；本轮检查点未标记为成功');
     checkpoint.state = 'written';
-    this.seen.set(full, hash(after));
+    this.seen.set(full, checkpoint.afterVersion);
     this.readRanges.delete(full); // Line numbers become stale after any write.
+    this.readCoverage.delete(full);
+    if (kind === 'write_file') {
+      this.readCoverage.set(full, { version: checkpoint.afterVersion, ranges: [{ start: 1, end: after.split('\n').length }] });
+    }
     this.runChanges.set(rel, { before: this.runChanges.has(rel) ? this.runChanges.get(rel)!.before : before, after });
     const change: Change = { path: rel, before: baseline, after, patch: createTwoFilesPatch(baseline === null ? '/dev/null' : `a/${rel}`, `b/${rel}`, baseline || '', after) };
     this.changes.set(rel, change); this.options.emit({ type: 'change', change, checkpoint });
@@ -361,7 +389,7 @@ export class ToolRegistry {
     if (!approved) return '用户拒绝了该命令。未执行，不得尝试通过其他工具绕过。';
     await this.resolve(path.relative(this.root, cwd) || '.');
     if (tty || background) {
-      try { return await this.options.managedCommand!(approval); } finally { this.seen.clear(); this.readRanges.clear(); }
+      try { return await this.options.managedCommand!(approval); } finally { this.seen.clear(); this.readRanges.clear(); this.readCoverage.clear(); }
     }
     const record: CommandSession = { id: randomUUID(), command, cwd, startedAt: Date.now(), status: 'running' };
     const log = this.options.commandDirectory ? new CommandOutputWriter(this.options.commandDirectory, record.id) : undefined;
@@ -389,7 +417,7 @@ export class ToolRegistry {
       const finalize = (code: number | null, signal: NodeJS.Signals | null) => {
         if (settled) return;
         settled = true;
-        append(stdout.end()); append(stderr.end()); cleanup(); this.seen.clear(); this.readRanges.clear();
+        append(stdout.end()); append(stderr.end()); cleanup(); this.seen.clear(); this.readRanges.clear(); this.readCoverage.clear();
         try { log?.close(); } catch (error) { failure ??= error; }
         const tail = log ? log.tail : localTail;
         this.options.emit({ type: 'command', command: { ...record, status: signal || failure || this.options.signal.aborted ? 'interrupted' : 'completed', endedAt: Date.now(), exitCode: code ?? undefined, timedOut, totalBytes, outputBytes: log?.bytes, outputTruncated: log?.truncated, tail } });

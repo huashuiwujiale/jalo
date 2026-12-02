@@ -7,14 +7,14 @@ import type { Project, Task, Settings, Event, Run, RunChange, TaskSummary, TaskD
 import { defaults, busyStatuses } from '../shared/types';
 import { endEvaluation, type EvaluationReport } from '../shared/evaluation';
 import { historyPageSize, recoverPlanText } from '../shared/task-history';
-import { changeView, requestTexts, runView, taskSummary } from '../shared/task-wire';
+import { changeView, markUnverifiedWrites, requestTexts, runView, taskSummary } from '../shared/task-wire';
 
 type StoredTask = Omit<Task, 'events' | 'runs'> & { historyLength: number; runIds?: string[] };
 type StoredRun = Omit<Run, 'changes'> & { changeIds: string[] };
 type PendingTask = { task: Task; runIds?: Set<string>; taskBodyDirty: boolean; onError?: (error: Error) => void };
 type HistoryHead = { length: number; lastId?: string };
 type KnownTaskMeta = { historyLength: number; runCount: number };
-type CheckpointSnapshot = { ref: RunChange; state: RunChange['state']; revertedAt?: number; after: string; before: string | null; checkStatus: RunChange['check']['status'] };
+type CheckpointSnapshot = { ref: RunChange; state: RunChange['state']; revertedAt?: number; after: string; before: string | null; checkStatus: RunChange['check']['status']; pendingWrite?: RunChange['pendingWrite'] };
 export const taskSaveDelay = 200;
 
 export class Store {
@@ -89,7 +89,7 @@ export class Store {
           for (const command of run.commands || []) if (command.status === 'running') { command.status = 'interrupted'; command.endedAt = Date.now(); changed = true; }
           if (busyStatuses.includes(run.status)) { run.status = 'interrupted'; run.stopReason = 'interrupted'; run.endedAt = Date.now(); changed = true; }
           if (run.progress && !busyStatuses.includes(run.status) && !run.progress.endedAt) { run.progress.endedAt = run.endedAt || Date.now(); changed = true; }
-          for (const change of run.changes) if (change.state === 'prepared') { change.state = 'uncertain'; changed = true; }
+          if (markUnverifiedWrites(run)) changed = true;
         }
         if (busyStatuses.includes(task.status)) {
           task.status = 'interrupted'; task.approval = undefined; task.error = '应用退出时任务未完成。请查看已产生的修改，补充指令后手动继续。'; changed = true;
@@ -280,11 +280,11 @@ export class Store {
         for (const change of changes) {
           if (change.runId !== run.id) throw new Error('检查点不属于当前轮次，拒绝覆盖历史');
           const cached = nextCheckpoints.get(change.id) || this.savedCheckpoints.get(change.id);
-          if (cached && cached.ref === change && cached.state === change.state && cached.revertedAt === change.revertedAt && cached.after === change.after && cached.before === change.before && cached.checkStatus === change.check.status) {
+          if (cached && cached.ref === change && cached.state === change.state && cached.revertedAt === change.revertedAt && cached.after === change.after && cached.before === change.before && cached.checkStatus === change.check.status && cached.pendingWrite === change.pendingWrite) {
             continue;
           }
           this.write('checkpoints', change.id, change);
-          nextCheckpoints.set(change.id, { ref: change, state: change.state, revertedAt: change.revertedAt, after: change.after, before: change.before, checkStatus: change.check.status });
+          nextCheckpoints.set(change.id, { ref: change, state: change.state, revertedAt: change.revertedAt, after: change.after, before: change.before, checkStatus: change.check.status, pendingWrite: change.pendingWrite });
         }
         savedRuns.set(run.id, task.id);
       }
@@ -300,7 +300,9 @@ export class Store {
       return view;
     });
     const view = { ...data, runs: views, changes: changes.map(changeView) };
-    const recovery = (!runs?.length && !task.legacy) || busyStatuses.includes(task.status) || views.some(run => busyStatuses.includes(run.status) || run.commands?.some(c => c.status === 'running') || (run.progress && !run.progress.endedAt) || run.changes.some(change => change.state === 'prepared'));
+    const recovery = (!runs?.length && !task.legacy) || busyStatuses.includes(task.status) || (runs || []).some(run =>
+      busyStatuses.includes(run.status) || run.commands?.some(c => c.status === 'running') || (run.progress && !run.progress.endedAt) ||
+      run.changes.some(change => change.state === 'prepared' || change.pendingWrite?.state === 'prepared'));
     this.stmt('INSERT INTO task_catalog (id,project_id,archived,title,data,view,requests,recovery) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id,archived=excluded.archived,title=excluded.title,data=excluded.data,view=excluded.view,requests=excluded.requests,recovery=excluded.recovery WHERE data<>excluded.data OR view<>excluded.view OR requests<>excluded.requests OR recovery<>excluded.recovery').run(
       task.id, task.projectId, Number(!!task.archivedAt), task.title.toLocaleLowerCase(), JSON.stringify(taskSummary(task, 0)), JSON.stringify(view), JSON.stringify([...requestTexts(task)].map(text => text.toLocaleLowerCase())), Number(recovery));
   }

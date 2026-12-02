@@ -12,10 +12,25 @@ export function changeView(change: Change): ChangeView {
   }
   return { path: change.path, changed: change.before !== change.after, patchVersion: cached.version };
 }
+export function markUnverifiedWrites(run: Run): boolean {
+  let changed = false;
+  for (const change of run.changes) {
+    if (change.state === 'prepared') {
+      change.state = 'uncertain';
+      changed = true;
+    }
+    if (change.pendingWrite?.state === 'prepared') {
+      change.pendingWrite = { ...change.pendingWrite, state: 'uncertain' };
+      changed = true;
+    }
+  }
+  return changed;
+}
 export function runView(run: Run): RunView {
   const { references, changes, planText, gitReview, handoff, continuation, ...data } = run;
   return { ...data, ...(handoff ? { hasHandoff: true } : {}), ...(continuation ? { continuation: { runId: continuation.runId } } : {}), references: references.map(({ content, ...reference }) => reference),
-    changes: changes.map(change => ({ ...changeView(change), id: change.id, runId: change.runId, state: change.state, check: change.check, revertedAt: change.revertedAt })),
+    changes: changes.map(change => ({ ...changeView(change), id: change.id, runId: change.runId, state: change.state, check: change.check, revertedAt: change.revertedAt,
+      ...(change.pendingWrite ? { hasPendingWrite: true } : {}) })),
     ...(gitReview ? { gitReview: { path: gitReview.path, version: gitReview.version } } : {}), hasPlan: !!planText?.trim() };
 }
 export function requestTexts(task: Task) {
