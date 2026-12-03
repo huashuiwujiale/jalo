@@ -21,6 +21,7 @@ import { EvaluationController } from './evaluation';
 import { DiagnosticLog, diagnosticReport, errorCategory, saveDiagnosticReport } from './diagnostics';
 import { SettingsService } from './settings-service';
 import { createProvider } from '../engine/providers';
+import { modelServiceKey } from '../shared/model-service';
 import { submitSchema, thinkingSchema } from '../shared/validation';
 import { linkedPlanContext, pageTaskEvents } from '../shared/task-history';
 import { changeView, markUnverifiedWrites, searchTaskIds, taskDetail, taskSummary } from '../shared/task-wire';
@@ -63,6 +64,7 @@ function releaseTasks() {
 }
 let active: { task: Task; worker: UtilityProcess; timer?: ReturnType<typeof setTimeout>; pids: Set<number>; commandApproval?: Approval } | undefined;
 let modelOperation = false, quitting = false, storageFailed = false;
+let modelCatalog: { connection: string; provider: ReturnType<typeof createProvider> } | undefined;
 let session: SessionStore;
 let settingsService: SettingsService;
 let closingProjectIds: string[] = [];
@@ -452,10 +454,15 @@ function registerApi() {
     settingsService.save(raw);
     broadcast();
   });
-  register('models:list', () => createProvider(settings()).list());
+  register('models:list', () => {
+    const config = settings(), connection = modelServiceKey(config);
+    if (modelCatalog?.connection !== connection) modelCatalog = { connection, provider: createProvider(config) };
+    return modelCatalog.provider.list();
+  });
   register('models:load', async (key: unknown) => {
     idleRequired(); const modelKey = z.string().min(1).max(300).parse(key); modelOperation = true;
-    try { const config = settings(), provider = createProvider(config); const model = (await provider.list()).find(m => m.key === modelKey);
+    try { const config = settings(), provider = createProvider(config);
+      const model = provider.findModel ? await provider.findModel(modelKey) : (await provider.list()).find(m => m.key === modelKey);
       if (!model) throw new Error('模型不存在');
       if (!model.instances.length) await provider.load(modelKey, Math.min(config.contextLength, model.maxContext));
     } finally { modelOperation = false; broadcast(); pump(); }

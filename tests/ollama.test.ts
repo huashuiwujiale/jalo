@@ -73,6 +73,35 @@ test('Ollama load and unload use native lifecycle and verify allocated context',
   await assert.rejects(small.load(config.model, 16384), /上下文长度/);
 });
 
+test('Ollama looks up only the selected model and refreshes live state independently of cached profiles', async () => {
+  let digest = 'first', runningContext = 8192, failOther = true;
+  const requests: string[] = [];
+  const provider = new OllamaProvider(config, (async (url, options) => {
+    const route = new URL(String(url)).pathname;
+    requests.push(route);
+    if (route === '/api/tags') return Response.json({ models: [{ name: config.model, digest }, { name: 'other:latest', digest: 'other' }] });
+    if (route === '/api/ps') return Response.json({ models: [{ name: config.model, context_length: runningContext }] });
+    const name = JSON.parse(String(options?.body)).model;
+    requests.push(name);
+    if (name === 'other:latest' && failOther) return new Response('cannot inspect unrelated model', { status: 500 });
+    return Response.json({ capabilities: ['completion', 'tools'], model_info: { 'example.context_length': digest === 'first' ? 16384 : 32768 } });
+  }) as typeof fetch);
+  const model = await provider.findModel(config.model, new AbortController().signal);
+  assert.deepEqual(model?.instances, [{ id: config.model, contextLength: 8192 }]);
+  assert.deepEqual(requests.splice(0), ['/api/tags', '/api/ps', '/api/show', config.model]);
+
+  await assert.rejects(provider.list(), /HTTP 500/);
+  failOther = false;
+  await provider.list();
+  requests.length = 0;
+  runningContext = 16384;
+  assert.equal((await provider.list())[0].instances[0].contextLength, 16384);
+  assert.deepEqual(requests.splice(0), ['/api/tags', '/api/ps']);
+  digest = 'new';
+  assert.equal((await provider.list())[0].maxContext, 32768);
+  assert.deepEqual(requests, ['/api/tags', '/api/ps', '/api/show', config.model]);
+});
+
 test('Ollama streams UTF-8, maps complete calls to unique IDs and roundtrips history and tool names', async () => {
   const bodies: any[] = []; let activity = 0;
   const p = new OllamaProvider(config, (async (_url, options) => {

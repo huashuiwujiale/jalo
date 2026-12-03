@@ -4,6 +4,10 @@ import type { LocalModel, Message, ToolCall } from '../shared/types';
 import { HttpModelProvider, type Completion, type ModelProvider, type ToolDefinition } from './provider';
 
 const positive = (value: unknown): value is number => Number.isInteger(value) && Number(value) > 0;
+type ModelTag = { name?: string; model?: string; size?: number; digest?: string; remote_host?: string; remote_model?: string };
+type RunningModel = { name?: string; model?: string; context_length?: number };
+type ModelProfile = Pick<LocalModel, 'maxContext' | 'toolUse'>;
+const modelKey = (model: { name?: string; model?: string }) => model.name || model.model;
 function parseToolArguments(raw: string): Record<string, unknown> {
   try {
     const parsed = JSON.parse(raw);
@@ -14,32 +18,60 @@ function parseToolArguments(raw: string): Record<string, unknown> {
 
 /** Ollama's native API keeps num_ctx explicit and returns complete tool arguments as objects. */
 export class OllamaProvider extends HttpModelProvider implements ModelProvider {
+  private profiles = new Map<string, { digest: string; value: Promise<ModelProfile | undefined> }>();
   protected get serviceName() { return 'Ollama'; }
-  async list(signal?: AbortSignal): Promise<LocalModel[]> {
+  private async catalog(signal?: AbortSignal) {
     const [tags, running] = await Promise.all([
       this.request('/api/tags', undefined, signal).then(r => r.json()),
       this.request('/api/ps', undefined, signal).then(r => r.json()),
     ]);
     if (!Array.isArray(tags.models) || !Array.isArray(running.models)) throw new Error('Ollama 模型列表格式不兼容，请更新 Ollama');
-    const available = tags.models.filter((m: any) => !m.remote_host && !m.remote_model && !/(?:-cloud|:cloud)$/.test(String(m.name || m.model)));
+    const available: ModelTag[] = tags.models.filter((m: ModelTag) => !m.remote_host && !m.remote_model && !/(?:-cloud|:cloud)$/.test(String(modelKey(m))));
+    return { available, running: running.models as RunningModel[] };
+  }
+  private async fetchProfile(key: string, signal?: AbortSignal): Promise<ModelProfile | undefined> {
+    const info = await (await this.request('/api/show', { model: key }, signal)).json();
+    const capabilities = info.capabilities;
+    if (info.remote_host || info.remote_model || (Array.isArray(capabilities) && !capabilities.includes('completion'))) return undefined;
+    const context = Object.entries(info.model_info || {}).find(([name, value]) => /^[^.]+\.context_length$/.test(name) && positive(value))?.[1];
+    return { maxContext: positive(context) ? context : 4096, toolUse: Array.isArray(capabilities) ? capabilities.includes('tools') : undefined };
+  }
+  private async describe(entry: ModelTag, running: RunningModel[], signal?: AbortSignal): Promise<LocalModel | undefined> {
+    const key = modelKey(entry);
+    if (typeof key !== 'string' || !key || key.length > 300) throw new Error('Ollama 返回了无效的模型名称');
+    let profile: ModelProfile | undefined;
+    if (typeof entry.digest === 'string' && entry.digest && !signal) {
+      const cached = this.profiles.get(key);
+      const request = cached?.digest === entry.digest ? cached : { digest: entry.digest, value: this.fetchProfile(key) };
+      this.profiles.set(key, request);
+      try { profile = await request.value; }
+      catch (error) {
+        if (this.profiles.get(key) === request) this.profiles.delete(key);
+        throw error;
+      }
+    } else {
+      profile = await this.fetchProfile(key, signal);
+    }
+    if (!profile) return undefined;
+    return { ...profile, key, name: key, size: positive(entry.size) ? entry.size : 0,
+      instances: running.filter(model => modelKey(model) === key).map(model => ({ id: key, contextLength: positive(model.context_length) ? model.context_length : 4096 })) };
+  }
+  async findModel(key: string, signal?: AbortSignal) {
+    const { available, running } = await this.catalog(signal);
+    const model = available.find(entry => modelKey(entry) === key);
+    return model && this.describe(model, running, signal);
+  }
+  async list(signal?: AbortSignal): Promise<LocalModel[]> {
+    const { available, running } = await this.catalog(signal);
+    const localKeys = new Set(available.map(modelKey));
+    for (const key of this.profiles.keys()) if (!localKeys.has(key)) this.profiles.delete(key);
     const models: (LocalModel | undefined)[] = new Array(available.length);
     let next = 0;
     // Bound metadata requests so opening a long catalog does not flood the server.
     await Promise.all(Array.from({ length: Math.min(4, available.length) }, async () => {
       while (next < available.length) {
-        const index = next++, entry = available[index], key = entry.name || entry.model;
-        if (typeof key !== 'string' || !key || key.length > 300) throw new Error('Ollama 返回了无效的模型名称');
-        const info = await (await this.request('/api/show', { model: key }, signal)).json();
-        if (info.remote_host || info.remote_model) continue;
-        const capabilities = info.capabilities;
-        if (Array.isArray(capabilities) && !capabilities.includes('completion')) continue;
-        const context = Object.entries(info.model_info || {}).find(([name, value]) => /^[^.]+\.context_length$/.test(name) && positive(value))?.[1];
-        models[index] = {
-          key, name: key, size: positive(entry.size) ? entry.size : 0,
-          maxContext: positive(context) ? context : 4096,
-          toolUse: Array.isArray(capabilities) ? capabilities.includes('tools') : undefined,
-          instances: running.models.filter((m: any) => (m.name || m.model) === key).map((m: any) => ({ id: key, contextLength: positive(m.context_length) ? m.context_length : 4096 })),
-        };
+        const index = next++;
+        models[index] = await this.describe(available[index], running, signal);
       }
     }));
     return models.filter((m): m is LocalModel => !!m);

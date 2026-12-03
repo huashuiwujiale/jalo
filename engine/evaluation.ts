@@ -9,6 +9,7 @@ import { createProvider } from './providers';
 import { endEvaluation, type EvaluationReport } from '../shared/evaluation';
 import type { EngineEvent, Settings } from '../shared/types';
 import { contextLimitMessage } from '../shared/model-context';
+import { findLocalModel } from '../shared/models';
 
 class EvaluationTools extends ToolRegistry {
   reads = new Set<string>(); rereads = new Set<string>(); wrote = false; commandsDenied = 0;
@@ -43,8 +44,9 @@ export async function runEvaluation(report: EvaluationReport, saved: Settings, h
   };
   try {
     const provider = providerFactory(config);
-    const models = await provider.list(signal); signal.throwIfAborted();
-    const model = models.find(m => m.key === config.model || m.instances.some(i => i.id === config.model));
+    const model = provider.findModel ? await provider.findModel(config.model, signal)
+      : findLocalModel(await provider.list(signal), config.model);
+    signal.throwIfAborted();
     const instance = model?.instances.find(i => i.id === config.model) || model?.instances[0];
     if (!instance) throw new Error('当前模型尚未加载。请先加载选定模型，再开始实测；不会自动加载或切换模型。');
     if (model?.toolUse === false) throw new Error('模型服务标记此模型不支持工具调用');

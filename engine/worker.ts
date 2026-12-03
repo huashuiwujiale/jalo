@@ -11,6 +11,7 @@ import { SteeringInbox } from './steering';
 const steering = new SteeringInbox();
 import { runEvaluation } from './evaluation';
 import { contextLimitMessage } from '../shared/model-context';
+import { findLocalModel } from '../shared/models';
 const port = (process as any).parentPort;
 if (!port) throw new Error('任务引擎必须由 Electron utilityProcess 启动');
 const controller = new AbortController();
@@ -62,8 +63,8 @@ port.on('message', async ({ data }: any) => {
     if (run.continuationFiles) await validateContinuationFiles(root, run.continuationFiles);
     const provider = createProvider(settings);
     emit({ type: 'progress', progress: { phase: 'connecting', since: Date.now() } });
-    const models = await provider.list(controller.signal);
-    const model = models.find(m => m.key === input.model || m.instances.some(i => i.id === input.model));
+    const model = provider.findModel ? await provider.findModel(input.model, controller.signal)
+      : findLocalModel(await provider.list(controller.signal), input.model);
     if (!model) throw new Error('选择的模型不存在，请刷新模型列表');
     if (model.toolUse === false) throw new Error('模型服务标记此模型不支持工具调用，请选择其他模型');
     if (settings.thinking && settings.thinking !== 'auto' && !model.thinking) throw new Error('当前模型未报告支持切换思考，请刷新模型列表或使用默认思考模式');

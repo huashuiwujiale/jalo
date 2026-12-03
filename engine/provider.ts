@@ -4,6 +4,7 @@ export interface ToolDefinition { type: 'function'; function: { name: string; de
 export interface Completion { message: Message; finishReason: string; reasoningCharacters?: number }
 export interface ModelProvider {
   list(signal?: AbortSignal): Promise<LocalModel[]>;
+  findModel?(key: string, signal?: AbortSignal): Promise<LocalModel | undefined>;
   load(key: string, contextLength: number, signal?: AbortSignal): Promise<string>;
   unload(instance: string, signal?: AbortSignal): Promise<void>;
   generate(messages: Message[], tools: ToolDefinition[], signal: AbortSignal, delta: (text: string) => void, forceTool?: string, activity?: () => void): Promise<Completion>;
