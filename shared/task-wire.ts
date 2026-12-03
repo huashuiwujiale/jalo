@@ -27,7 +27,7 @@ export function markUnverifiedWrites(run: Run): boolean {
   return changed;
 }
 export function runView(run: Run): RunView {
-  const { references, changes, planText, gitReview, handoff, continuation, ...data } = run;
+  const { references, changes, attachmentContent, planText, gitReview, handoff, continuation, ...data } = run;
   return { ...data, ...(handoff ? { hasHandoff: true } : {}), ...(continuation ? { continuation: { runId: continuation.runId } } : {}), references: references.map(({ content, ...reference }) => reference),
     changes: changes.map(change => ({ ...changeView(change), id: change.id, runId: change.runId, state: change.state, check: change.check, revertedAt: change.revertedAt,
       ...(change.pendingWrite ? { hasPendingWrite: true } : {}) })),

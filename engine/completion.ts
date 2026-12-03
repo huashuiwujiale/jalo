@@ -3,7 +3,7 @@ import type { Mode, RunEvidence } from '../shared/types';
 // 仅拒绝缺少实际证据的执行声明；普通回复文本绝不解析为可执行调用。
 export function unsupportedCompletion(text: string, evidence: RunEvidence, mode: Mode = 'execute'): string | undefined {
   const normalized = text.replace(/\\_/g, '_');
-  const toolNames = 'find_vue_elements|edit_vue_element|read_file|list_directory|search_files|edit_file|replace_lines|write_file|command_status|run_command|show_changes';
+  const toolNames = 'find_vue_elements|edit_vue_element|read_file|read_task_attachment|list_directory|search_files|edit_file|replace_lines|write_file|command_status|run_command|show_changes';
   const transcript = new RegExp(`(?:工具\\s*[:：]\\s*(${toolNames})|(${toolNames})\\s+tool\\s*[:：]|<tool_call>\\s*\\{[^}]*"name"\\s*:\\s*"(${toolNames})")`, 'gi');
   const claimed = [...normalized.matchAll(transcript)].map(m => m[1] || m[2] || m[3]);
   const missing = claimed.filter(name => !evidence.successfulTools.includes(name));

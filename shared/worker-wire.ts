@@ -18,10 +18,22 @@ export function workerInput(task: Task): { input: WorkerInput; archiveLength: nu
   const start = task.contextStart ?? 0;
   if (!Number.isSafeInteger(start) || start < 0 || start > task.messages.length) throw new Error('续接上下文边界无效，禁止执行');
   const archiveLength = run.continuation ? start : run.planRunId || run.mode === 'review' ? Math.max(start, task.messages.length - 1) : start;
+  const attachmentReads = new Set<string>();
+  const messages = task.messages.slice(archiveLength).map(message => {
+    if (message.role !== 'tool') {
+      attachmentReads.clear();
+      for (const call of message.tool_calls || []) if (call.function.name === 'read_task_attachment') attachmentReads.add(call.id);
+    } else if (message.tool_call_id && attachmentReads.has(message.tool_call_id) && message.content?.startsWith('历史附件快照 ')) {
+      const header = message.content.split('\n', 1)[0];
+      return { ...message, content: `${header}\n以前读取的正文已省略，如有需要请重新读取历史附件。` };
+    }
+    if (message.attachment?.runId !== run.id || !run.attachmentContent) return message;
+    return { ...message, attachment: { ...message.attachment, content: run.attachmentContent } };
+  });
   return { archiveLength, input: {
     projectId: task.projectId, model: task.model, followups: task.followups?.filter(f => f.kind === 'steer'),
     run: { id: run.id, mode: run.mode, ...(run.continuation ? { continuationFiles: run.continuation.files } : {}), references: run.references.map(({ content: _content, ...reference }) => reference), ...(run.gitReview ? { gitReview: { path: run.gitReview.path, version: run.gitReview.version } } : {}) },
-    messages: task.messages.slice(archiveLength), changes: run.mode === 'review' ? [] : task.changes,
+    messages, changes: run.mode === 'review' ? [] : task.changes,
     ...(run.mode === 'review' ? { reviewChanges: run.gitReview ? [{ path: run.gitReview.path, patch: run.gitReview.patch }] : task.runs?.find(r => r.id === run.reviewRunId)?.changes
       .filter(c => c.state === 'written').map(({ path, patch }) => ({ path, patch })) || [] } : {}),
   } };
@@ -39,7 +51,12 @@ export class MessagePatchSender {
       this.previous[this.previous.length - suffix - 1] === messages[messages.length - suffix - 1]) suffix++;
     const remove = this.previous.length - offset - suffix, added = messages.slice(offset, messages.length - suffix);
     if (!remove && !added.length) return;
-    const patch: MessagePatch = { type: 'message-patch', baseVersion: this.version, version: ++this.version, offset, remove, messages: added };
+    const saved = added.map(message => {
+      if (!message.attachment?.content) return message;
+      const { content, ...attachment } = message.attachment;
+      return { ...message, attachment };
+    });
+    const patch: MessagePatch = { type: 'message-patch', baseVersion: this.version, version: ++this.version, offset, remove, messages: saved };
     this.previous = messages.slice(); return patch;
   }
 }

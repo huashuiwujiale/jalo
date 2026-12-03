@@ -25,6 +25,7 @@ export interface Message {
   role: 'system' | 'user' | 'assistant' | 'tool'; content: string | null;
   tool_calls?: ToolCall[]; tool_call_id?: string;
   contextMemory?: import('./context').ContextMemory;
+  attachment?: { runId: string; summary: string; content?: string };
 }
 export type Mode = 'execute' | 'plan' | 'review';
 export interface Progress { phase: 'queued' | 'preparing' | 'connecting' | 'loading' | 'probing' | 'waiting_model' | 'generating' | 'tool' | 'approval' | 'command' | 'stopping'; since: number; endedAt?: number; step?: number; maxSteps?: number; tool?: string }
@@ -40,7 +41,7 @@ export interface GitFile { path: string; originalPath?: string; index: string; w
 export interface GitStatus { available: boolean; files: GitFile[]; truncated: boolean }
 export interface GitPatch { path: string; version: string; patch: string; truncated: boolean; deleted: boolean }
 export interface GitReview { path: string; version: string }
-export interface Run { thinking?: ThinkingMode; stopReason?: import('./continuation').StopReason; handoff?: import('./continuation').ContinuationCheckpoint; continuation?: import('./continuation').ContinuationLink; gitReview?: GitReview & { patch: string }; commands?: CommandSession[]; id: string; taskId: string; mode: Mode; model?: string; input: string; createdAt: number; endedAt?: number; status: Status; references: CapturedReference[]; changes: RunChange[]; checks: CheckResult[]; planText?: string; planRunId?: string; reviewRunId?: string; error?: string; progress?: Progress; contextUsage?: import('./context').ContextUsage }
+export interface Run { thinking?: ThinkingMode; stopReason?: import('./continuation').StopReason; handoff?: import('./continuation').ContinuationCheckpoint; continuation?: import('./continuation').ContinuationLink; gitReview?: GitReview & { patch: string }; commands?: CommandSession[]; id: string; taskId: string; mode: Mode; model?: string; input: string; createdAt: number; endedAt?: number; status: Status; references: CapturedReference[]; changes: RunChange[]; checks: CheckResult[]; attachmentContent?: string; planText?: string; planRunId?: string; reviewRunId?: string; error?: string; progress?: Progress; contextUsage?: import('./context').ContextUsage }
 export interface SubmitInput { thinking?: ThinkingMode; continuation?: { runId: string; version: string }; gitReview?: GitReview; projectId: string; prompt: string; taskId?: string; model?: string; mode?: Mode; references?: FileReference[]; planRunId?: string; reviewRunId?: string }
 export interface RollbackPreview { token: string; patch: string; path: string; createsRecoveryCopy: boolean }
 export interface Change { path: string; before: string | null; after: string; patch: string }
@@ -68,7 +69,7 @@ export interface TaskQuery { projectId?: string; archived?: boolean; query?: str
 export interface TaskPage { tasks: TaskSummary[]; next?: { createdAt: number; id: string }; counts: [number, number] }
 export interface ChangeView { path: string; changed: boolean; patchVersion: string }
 export interface RunChangeView extends ChangeView, Pick<RunChange, 'id' | 'runId' | 'state' | 'check' | 'revertedAt'> { hasPendingWrite?: boolean }
-export interface RunView extends Omit<Run, 'references' | 'changes' | 'planText' | 'gitReview' | 'handoff' | 'continuation'> { hasHandoff?: boolean; continuation?: { runId: string }; gitReview?: GitReview; references: FileReference[]; changes: RunChangeView[]; hasPlan: boolean }
+export interface RunView extends Omit<Run, 'references' | 'changes' | 'attachmentContent' | 'planText' | 'gitReview' | 'handoff' | 'continuation'> { hasHandoff?: boolean; continuation?: { runId: string }; gitReview?: GitReview; references: FileReference[]; changes: RunChangeView[]; hasPlan: boolean }
 export interface StreamState { taskId: string; runId: string; version: number; text: string; ended: boolean }
 export interface StreamFrame extends Omit<StreamState, 'ended'> { kind: 'reset' | 'append' | 'end'; offset: number }
 export interface TaskDetail extends Omit<Task, 'messages' | 'runs' | 'changes' | 'contextStart'> { revision: number; runs: RunView[]; changes: ChangeView[]; stream?: StreamState }
@@ -90,6 +91,7 @@ export type EngineEvent = (
   | { type: 'delta'; text: string }
   | { type: 'event'; event: Event }
   | { type: 'messages'; messages: Message[] }
+  | { type: 'attachment-request'; id: string; sourceRunId: string; file?: string; offset: number }
   | { type: 'check'; check: CheckResult }
   | { type: 'checkpoint'; checkpoint: RunChange }
   | { type: 'change'; change: Change; checkpoint?: RunChange }

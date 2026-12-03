@@ -19,7 +19,7 @@ let pending: { id: string; resolve: (allow: boolean) => void } | undefined;
 let started = false;
 let runId: string | undefined;
 let messages: MessagePatchSender;
-const commandReplies = new Map<string, { resolve: (value: string) => void; reject: (error: Error) => void }>();
+const pendingReplies = new Map<string, { resolve: (value: string) => void; reject: (error: Error) => void }>();
 const checkpoints = new Map<string, { resolve: () => void; reject: (e: Error) => void }>();
 const emit = (event: EngineEvent) => {
   if (event.type === 'messages') {
@@ -34,10 +34,10 @@ const approve = (approval: Approval) => controller.signal.aborted
       pending = { id: approval.id, resolve }; emit({ type: 'approval', approval });
     });
 port.on('message', async ({ data }: any) => {
-  if (data.type === 'command-result') { const pending = commandReplies.get(data.id); commandReplies.delete(data.id); if (data.error) pending?.reject(new Error(data.error)); else pending?.resolve(data.result); return; }
+  if (data.type === 'command-result' || data.type === 'attachment-result') { const pending = pendingReplies.get(data.id); pendingReplies.delete(data.id); if (data.error) pending?.reject(new Error(data.error)); else pending?.resolve(data.result); return; }
   if (data.type === 'steer') { if (!controller.signal.aborted && runId && data.runId === runId) steering.add(data.followup); return; }
   if (data.type === 'checkpoint-ack') { const waiting = checkpoints.get(data.id); checkpoints.delete(data.id); if (data.error) waiting?.reject(new Error(data.error)); else waiting?.resolve(); return; }
-  if (data.type === 'cancel') { controller.abort(); for (const c of commandReplies.values()) c.reject(new Error('任务已停止')); commandReplies.clear(); for (const c of checkpoints.values()) c.reject(new Error('任务已停止')); checkpoints.clear(); pending?.resolve(false); pending = undefined; return; }
+  if (data.type === 'cancel') { controller.abort(); for (const reply of pendingReplies.values()) reply.reject(new Error('任务已停止')); pendingReplies.clear(); for (const c of checkpoints.values()) c.reject(new Error('任务已停止')); checkpoints.clear(); pending?.resolve(false); pending = undefined; return; }
   if (data.type === 'evaluate' && !started) {
     started = true;
     await runEvaluation(data.report, data.settings, data.home, controller.signal, report => port.postMessage({ type: 'evaluation-update', report }));
@@ -82,13 +82,21 @@ port.on('message', async ({ data }: any) => {
       configured: configuredContext, maximum: model.maxContext, loaded: instance?.contextLength,
       effective: settings.contextLength, output: settings.maxTokens, provider: settings.provider,
     }));
+    const hasHistoricalAttachments = input.messages.some(message => message.attachment && message.attachment.runId !== run.id);
     const registry = new ToolRegistry({
       managedCommand: approval => controller.signal.aborted
         ? Promise.reject(new Error('任务已停止'))
-        : new Promise((resolve, reject) => { commandReplies.set(approval.id, { resolve, reject }); emit({ type: 'managed-command', approval }); }),
+        : new Promise((resolve, reject) => { pendingReplies.set(approval.id, { resolve, reject }); emit({ type: 'managed-command', approval }); }),
       commandStatus: commandId => controller.signal.aborted
         ? Promise.reject(new Error('任务已停止'))
-        : new Promise((resolve, reject) => { const id = randomUUID(); commandReplies.set(id, { resolve, reject }); emit({ type: 'command-status', id, commandId }); }),
+        : new Promise((resolve, reject) => { const id = randomUUID(); pendingReplies.set(id, { resolve, reject }); emit({ type: 'command-status', id, commandId }); }),
+      readAttachment: hasHistoricalAttachments ? input => controller.signal.aborted
+        ? Promise.reject(new Error('任务已停止'))
+        : new Promise((resolve, reject) => {
+          const id = randomUUID();
+          pendingReplies.set(id, { resolve, reject });
+          emit({ type: 'attachment-request', id, ...input });
+        }) : undefined,
       root, backupDir, commandDirectory, signal: controller.signal, timeout: settings.commandTimeout, emit, approve, changes: input.changes, mode: run.mode, runId, reviewChanges: input.reviewChanges,
       checkpoint: change => controller.signal.aborted
         ? Promise.reject(new Error('任务已停止'))

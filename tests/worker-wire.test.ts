@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { workerInput, MessagePatchSender, MessagePatchReceiver } from '../shared/worker-wire';
 import type { Message, Task, RunChange } from '../shared/types';
+import { modelMessages } from '../shared/context';
+import { contextUsage } from '../engine/context';
 
 const user = (content: string): Message => ({ role: 'user', content });
 const task = (): Task => ({ id: 't', projectId: 'p', title: 'task', model: 'mock', status: 'running', createdAt: 1,
@@ -46,6 +48,33 @@ test('message transport appends complete groups without resending large context'
     assert.equal(receiver.apply(full, structuredClone(patch)), false);
   }
   assert.ok(bytes < 50000); assert.deepEqual(full.messages, messages); assert.equal(sender.update(messages), undefined);
+});
+
+test('model receives the current snapshot and compact historical markers while persisted messages keep only markers', () => {
+  const full = task(), snapshot = 'current attachment '.repeat(400), oldSnapshot = 'old attachment '.repeat(400);
+  full.runs![0].attachmentContent = snapshot;
+  full.runs!.unshift({ ...full.runs![0], id: 'old', attachmentContent: oldSnapshot });
+  full.messages[0].attachment = { runId: 'old', summary: 'a.txt 第 2–3 行' };
+  full.messages[1].attachment = { runId: 'r', summary: 'b.txt 第 1–2 行' };
+  const messages = workerInput(full).input.messages;
+  const wire = modelMessages(messages);
+  assert.match(wire[0].content!, /old context[\s\S]*历史附件 old[\s\S]*a.txt 第 2–3 行/);
+  assert.equal(wire[1].content, 'latest\n\n' + snapshot);
+  assert.ok(!('attachment' in wire[1]));
+  assert.ok(!JSON.stringify(messages).includes(oldSnapshot));
+  const withOldSnapshot = [{ ...messages[0], attachment: { ...messages[0].attachment!, content: oldSnapshot } }, messages[1]];
+  assert.ok(contextUsage(messages, [], 16384, 1024).inputTokens < contextUsage(withOldSnapshot, [], 16384, 1024).inputTokens);
+  const patch = new MessagePatchSender([]).update(messages)!;
+  assert.deepEqual(patch.messages, full.messages);
+
+  full.messages.splice(1, 0,
+    { role: 'assistant', content: null, tool_calls: [{ id: 'read-snapshot', type: 'function', function: { name: 'read_task_attachment', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'read-snapshot', content: `历史附件快照 old。\n${oldSnapshot}` });
+  const withHistory = workerInput(full).input.messages;
+  assert.equal(withHistory[2].tool_call_id, 'read-snapshot');
+  assert.match(withHistory[2].content!, /正文已省略/);
+  assert.ok(!JSON.stringify(withHistory).includes(oldSnapshot));
+  assert.ok(full.messages[2].content!.includes(oldSnapshot));
 });
 
 test('compaction and recovery replace the active context while archived rounds survive', () => {

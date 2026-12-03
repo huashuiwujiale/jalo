@@ -12,6 +12,7 @@ import { fileTextDecoder, utf8Bom, withoutUtf8Bom } from './utf8';
 import { findVueElements } from './vue-elements';
 import { searchIgnored as ignored, walkSearchFiles } from './file-search';
 import type { Approval, Change, EngineEvent, RunEvidence, Mode, RunChange, CommandSession } from '../shared/types';
+import { taskAttachmentSchema } from '../shared/validation';
 import type { ToolDefinition } from './provider';
 
 // 用于分隔前置目录项目指令与后续工具正文，方便上下文压缩时仅提取指令区块。
@@ -25,6 +26,7 @@ const specs = {
   list_directory: { description: '列出项目内目录；最多 200 项。', schema: z.object({ path: relative.default('.') }).strict() },
   search_files: { description: '按文件名或文本字面量搜索项目，遵守 .gitignore，忽略依赖目录及符号链接。可按 path 目录和 extensions 扩展名过滤。', schema: z.object({ query: z.string().min(1).max(200), mode: z.enum(['name', 'content']), path: relative.default('.'), extensions: z.array(z.string().regex(/^[a-zA-Z0-9]+$/)).max(10).optional() }).strict() },
   read_file: { description: '读取 UTF-8 文本并建立修改前的版本检查。大文件可分页读取。', schema: z.object({ path: relative, startLine: z.number().int().min(1).default(1), lines: z.number().int().min(1).max(400).default(200) }).strict() },
+  read_task_attachment: { description: '读取本次聊天中指定历史附件的快照。sourceRunId 来自历史附件标记，file 可指定已引用的文件。用返回的下一偏移继续读取，修改前仍须 read_file。', schema: taskAttachmentSchema },
   write_file: { description: '创建或整体替换 UTF-8 文件。替换前必须用 read_file 读完当前版本的所有分页；局部修改使用 edit_file 或 replace_lines。', schema: z.object({ path: relative, content: str }).strict() },
   edit_file: { description: '精确原文替换，不支持正则。必须先 read_file。oldText 保留原有空格与换行，不包含显示用行号。存在多处相同文本时，同时传 startLine/endLine 限定已读取的目标行范围，范围内仍须唯一匹配。', schema: z.object({ path: relative, oldText: str.min(1).describe('直接复制文件原文，不要添加正则转义或行号'), newText: str, startLine: z.number().int().min(1).optional(), endLine: z.number().int().min(1).optional() }).strict().refine(a => (a.startLine === undefined && a.endLine === undefined) || (a.startLine !== undefined && a.endLine !== undefined && a.endLine >= a.startLine), 'startLine 和 endLine 必须同时传入，且 endLine 不小于 startLine') },
   replace_lines: { description: '按最近一次 read_file 已完整显示的行号替换整行，包含 startLine 和 endLine。删除代码块时优先使用；newText 为空字符串表示删除。无需复制 oldText，替换内容须自行保留正确缩进。每次修改后必须重新读取才能再次按行编辑。', schema: z.object({ path: relative, startLine: z.number().int().min(1), endLine: z.number().int().min(1), newText: str }).strict().refine(a => a.endLine >= a.startLine, 'endLine 不得小于 startLine') },
@@ -47,7 +49,8 @@ export const definitions: ToolDefinition[] = Object.entries(specs).map(([name, s
   type: 'function', function: { name, description: spec.description, parameters: cleanJsonSchema(zodToJsonSchema(spec.schema, { $refStrategy: 'none' })) as Record<string, unknown> },
 }));
 const mutations = new Set(['write_file', 'edit_file', 'replace_lines', 'edit_vue_element', 'run_command']);
-export const toolsForMode = (mode: Mode = 'execute') => definitions.filter(t => mode === 'execute' || !mutations.has(t.function.name));
+export const toolsForMode = (mode: Mode = 'execute', hasAttachments = false) => definitions.filter(t =>
+  (mode === 'execute' || !mutations.has(t.function.name)) && (hasAttachments || t.function.name !== 'read_task_attachment'));
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 const isMissing = (e: any) => e?.code === 'ENOENT';
 export class EditMatchError extends Error {
@@ -56,6 +59,7 @@ export class EditMatchError extends Error {
 export interface ToolOptions {
   managedCommand?: (approval: Approval) => Promise<string>;
   commandStatus?: (id: string) => Promise<string>;
+  readAttachment?: (input: z.infer<typeof taskAttachmentSchema>) => Promise<string>;
   commandDirectory?: string;
   root: string; signal: AbortSignal; timeout: number; backupDir: string;
   emit: (event: EngineEvent) => void;
@@ -66,7 +70,7 @@ export class ToolRegistry {
   private root = '';
   private blocked = new Set<string>();
   mode() { return this.options.mode || 'execute'; }
-  toolDefinitions() { return toolsForMode(this.mode()).map(tool => this.mode() === 'review' && tool.function.name === 'show_changes' ? { ...tool, function: { ...tool.function, description: '查看当前审查目标捕获的实际差异，范围以提供的轮次或 Git 文件为准，不代表整个工作区的最新状态。' } } : tool); }
+  toolDefinitions() { return toolsForMode(this.mode(), !!this.options.readAttachment).map(tool => this.mode() === 'review' && tool.function.name === 'show_changes' ? { ...tool, function: { ...tool.function, description: '查看当前审查目标捕获的实际差异，范围以提供的轮次或 Git 文件为准，不代表整个工作区的最新状态。' } } : tool); }
   private seen = new Map<string, string>();
   private vueTargets = new Map<string, { version: string; selector: string; start: number; end: number }>();
   private readRanges = new Map<string, { start: number; end: number }>();
@@ -236,6 +240,9 @@ export class ToolRegistry {
       }
       result = results.join('\n') || '没有匹配结果';
       if (budget.truncated) result += '\n搜索未遍历全部文件（达到上限或目录不可访问），请缩小目录或查询范围';
+    } else if (name === 'read_task_attachment') {
+      if (!this.options.readAttachment) throw new Error('当前聊天上下文中没有历史附件');
+      result = await this.options.readAttachment(args);
     } else if (name === 'command_status') {
       if (!this.options.commandStatus) throw new Error('当前运行环境不支持持久终端会话');
       result = await this.options.commandStatus(args.commandId);

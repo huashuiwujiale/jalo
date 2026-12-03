@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -168,7 +169,7 @@ test('worker bridges approved PTY launches and command status replies without sp
   }
 });
 
-test('worker rejects new approvals, checkpoints and managed commands after cancel arrives', async () => {
+test('worker resolves attachment replies and rejects new requests after cancel arrives', async () => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'jalo-cancel-worker-'));
   const Module = require('node:module'), originalLoad = Module._load, originalPort = (process as any).parentPort;
   const port = new EventEmitter() as any, events: any[] = [];
@@ -196,16 +197,27 @@ test('worker rejects new approvals, checkpoints and managed commands after cance
   (process as any).parentPort = port;
   try {
     require('../engine/worker.ts');
-    port.emit('message', { data: { type: 'start', root: home, backupDir: path.join(home, 'backup'), settings: { ...defaults, model: 'mock' }, input: { projectId: 'p', model: 'mock', messages: [{ role: 'user', content: 'test' }], changes: [], run: { id: 'r', mode: 'execute', references: [] } } } });
+    const sourceRunId = randomUUID();
+    const historical = { role: 'user', content: 'earlier request', attachment: { runId: sourceRunId, summary: 'a.txt' } };
+    port.emit('message', { data: { type: 'start', root: home, backupDir: path.join(home, 'backup'), settings: { ...defaults, model: 'mock' }, input: { projectId: 'p', model: 'mock', messages: [historical, { role: 'user', content: 'test' }], changes: [], run: { id: 'r', mode: 'execute', references: [] } } } });
     const result = await done;
     assert.equal(result?.status, 'completed');
+    const attachment = { sourceRunId, file: 'a.txt', offset: 0 };
+    const read = capturedOptions.readAttachment(attachment);
+    const request = events.at(-1);
+    assert.deepEqual(request, { type: 'attachment-request', id: request.id, ...attachment, runId: 'r' });
+    port.emit('message', { data: { type: 'attachment-result', id: request.id, result: 'saved snapshot' } });
+    assert.equal(await read, 'saved snapshot');
+    const pendingRead = assert.rejects(capturedOptions.readAttachment(attachment), /任务已停止/);
     // 取消到达后，再触发审批/检查点/托管命令回调均应立即结束而不挂起
     port.emit('message', { data: { type: 'cancel' } });
+    await pendingRead;
     const beforeCount = events.length;
     assert.equal(await capturedOptions.approve({ id: 'a1', command: 'echo 1', cwd: home, timeout: 10 }), false);
     await assert.rejects(capturedOptions.checkpoint({ id: 'c1', runId: 'r', path: 'a.txt', before: null, after: 'x', beforeVersion: null, afterVersion: 'v', patch: '', check: { status: 'skipped' }, state: 'prepared' }), /任务已停止/);
     await assert.rejects(capturedOptions.managedCommand({ id: 'm1', command: 'echo 1', cwd: home, timeout: 10, tty: true }), /任务已停止/);
     await assert.rejects(capturedOptions.commandStatus('cb5091bf-a040-44df-9192-99579ebc3b15'), /任务已停止/);
+    await assert.rejects(capturedOptions.readAttachment(attachment), /任务已停止/);
     assert.equal(events.length, beforeCount);
   } finally {
     clearTimeout(timeout); Module._load = originalLoad; (process as any).parentPort = originalPort;

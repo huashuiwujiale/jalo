@@ -51,7 +51,7 @@ function summarize(units: Message[][]): Message {
       let args: Record<string, unknown> = {};
       try { args = JSON.parse(call.function.arguments) || {}; } catch { /* Invalid arguments become tool errors. */ }
       const tool = call.function.name;
-      const target = JSON.stringify(Object.fromEntries(['path','cwd','command','query','startLine','endLine','lines','selector','expectedVersion'].filter(k => args[k] !== undefined).map(k => [k,args[k]])));
+      const target = JSON.stringify(Object.fromEntries(['path','cwd','command','query','startLine','endLine','lines','selector','expectedVersion','sourceRunId','file','offset'].filter(k => args[k] !== undefined).map(k => [k,args[k]])));
       let status: ContextFact['status'] = 'unknown';
       let detail = result == null ? '无完整结果，不能认定已执行；请检查当前状态，不得重放命令。' : excerpt(result);
       // 目录指令在工具缓存标记已读后不能在压缩时丢失，作为历史数据保留，但绝不夹带大文件正文。
@@ -68,6 +68,7 @@ function summarize(units: Message[][]): Message {
       } else if (result != null) {
         status = 'observed';
         if (tool === 'read_file') detail = `${excerpt(result.split('\n')[0],300)}\n文件正文已省略；修改前须重新读取，旧行号和版本不可直接用于编辑。`;
+        if (tool === 'read_task_attachment') detail = '历史附件正文已省略，需要时可按轮次重新读取快照。';
         if (tool === 'find_vue_elements') {
           try { const data = JSON.parse(result); detail = JSON.stringify({version:data.version,count:data.count,editable:false,message:'候选原文已省略，编辑前重新定位。'}); } catch { /* 保留旧格式有界结果。 */ }
         }
