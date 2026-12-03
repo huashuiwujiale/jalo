@@ -30,6 +30,12 @@ export class Store {
   private statements = new Map<string, ReturnType<DatabaseSync['prepare']>>();
   private lastPrepare?: DatabaseSync['prepare'];
   private constructor(private db: DatabaseSync) {}
+  releaseTaskCheckpoints(task: Task) {
+    for (const run of task.runs || []) for (const change of run.changes) {
+      const saved = this.savedCheckpoints.get(change.id);
+      if (saved?.ref.runId === run.id) this.savedCheckpoints.delete(change.id);
+    }
+  }
   private stmt(sql: string) {
     // 测试替换 db.prepare 时清空已编译语句缓存，确保桩函数可捕获后续查询。
     if (this.lastPrepare !== this.db.prepare) {

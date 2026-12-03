@@ -55,7 +55,11 @@ function readTask(id: string) {
   return task;
 }
 function releaseTasks() {
-  for (const [id, task] of residentTasks) if (!busyStatuses.includes(task.status) && !projectLocks.has(task.projectId) && !store.hasPending(id) && !commands.hasTask(id)) residentTasks.delete(id);
+  for (const [id, task] of residentTasks) {
+    if (busyStatuses.includes(task.status) || projectLocks.has(task.projectId) || store.hasPending(id) || commands.hasTask(id)) continue;
+    store.releaseTaskCheckpoints(task);
+    residentTasks.delete(id);
+  }
 }
 let active: { task: Task; worker: UtilityProcess; timer?: ReturnType<typeof setTimeout>; pids: Set<number>; commandApproval?: Approval } | undefined;
 let modelOperation = false, quitting = false, storageFailed = false;

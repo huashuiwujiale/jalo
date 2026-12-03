@@ -81,8 +81,14 @@ test('critical checkpoint saves drain all pending tasks and reach disk before re
     const counts = observe(x.store);
     other.events.push(event('pending-other')); x.store.deferTask(other, other.currentRunId);
     t.events.push(event('pending-tool')); x.store.deferTask(t, t.currentRunId);
-    t.runs![0].changes.push(checkpoint(t.currentRunId!)); x.store.putTask(t, t.currentRunId);
+    const saved = checkpoint(t.currentRunId!);
+    t.runs![0].changes.push(saved); x.store.putTask(t, t.currentRunId);
     assert.equal(counts.commits, 1); assert.equal(diskTask(x.file, 'other').historyLength, 1);
+    const cache = (x.store as unknown as { savedCheckpoints: Map<string, unknown> }).savedCheckpoints;
+    assert.ok(cache.has(saved.id));
+    x.store.releaseTaskCheckpoints(t);
+    assert.ok(!cache.has(saved.id));
+    assert.deepEqual(x.store.run(t.id, t.currentRunId!).changes, [saved]);
     const db = new DatabaseSync(x.file, { readOnly: true });
     try { assert.equal(JSON.parse(String(db.prepare('SELECT data FROM checkpoints').get()!.data)).state, 'prepared'); }
     finally { db.close(); }
