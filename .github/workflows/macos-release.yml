@@ -3,13 +3,15 @@ name: macOS preview release
 on:
   push:
     tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v*'
+    branches:
+      - 'release/v*'
 
 permissions:
   contents: read
 
 concurrency:
-  group: macos-release-${{ github.ref }}
+  group: macos-preview-publish
 
 jobs:
   release:
@@ -22,6 +24,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Check out the release tag
+        run: |
+          tag="${GITHUB_REF_NAME#release/}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git checkout --detach "refs/tags/$tag"
+          printf 'RELEASE_TAG=%s\n' "$tag" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v6
         with:
           node-version-file: .nvmrc
@@ -29,7 +37,7 @@ jobs:
       - name: Check the tag and architecture
         run: |
           version="$(node -p 'require("./package.json").version')"
-          test "$GITHUB_REF_NAME" = "v$version"
+          test "$RELEASE_TAG" = "v$version"
           test "$(uname -m)" = arm64
       - name: Install dependencies and test
         run: |
@@ -38,7 +46,7 @@ jobs:
       - name: Build and verify the installer
         run: |
           npm run dist:mac
-          dmg="release/Jalo-${GITHUB_REF_NAME#v}-mac-arm64.dmg"
+          dmg="release/Jalo-${RELEASE_TAG#v}-mac-arm64.dmg"
           hdiutil verify "$dmg"
           codesign --verify --deep --strict release/mac-arm64/Jalo.app
           (
@@ -49,7 +57,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="$GITHUB_REF_NAME"
+          tag="$RELEASE_TAG"
           dmg="release/Jalo-${tag#v}-mac-arm64.dmg"
           if gh release view "$tag" --json isDraft --jq '.isDraft' > "$RUNNER_TEMP/jalo-release-draft"; then
             test "$(cat "$RUNNER_TEMP/jalo-release-draft")" = true
