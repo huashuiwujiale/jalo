@@ -162,6 +162,11 @@ app.whenReady().then(async()=>{
   server=await createServer({root:project,cacheDir:path.join(home,'vite-cache'),server:{host:'127.0.0.1',port:0}});await server.listen();
   const url=`http://127.0.0.1:${server.httpServer.address().port}`;await openWindow(url);
   await waitFor("window.smokePrompt==='草稿 A'");
+  assert.ok(await js(`(()=>{const row=document.querySelector('.mode-controls-row');
+    const [mode,file,hint]=Array.from(row.children).map(node=>node.getBoundingClientRect());
+    const center=rect=>rect.top+rect.height/2;
+    return mode.height===file.height && Math.abs(center(mode)-center(hint))<1 && Math.abs(center(mode)-center(file))<1;
+  })()`));
   await waitFor("document.querySelector('[aria-label=切换思考]')?.getAttribute('aria-pressed')==='true'");
   await js("document.querySelector('[aria-label=切换思考]').click()");
   await waitFor("document.querySelector('[aria-label=切换思考]')?.getAttribute('aria-pressed')==='false'");

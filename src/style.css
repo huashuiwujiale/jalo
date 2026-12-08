@@ -82,7 +82,12 @@ html, body, #root { width: 100%; height: 100%; overflow: hidden; }
 .composer-project select:disabled { cursor: default; opacity: .6; }
 
 /* Reliability controls share the existing bounded conversation/inspector layout. */
-.mode-controls,.run-controls,.preview-pages { display:flex;align-items:center;gap:10px;padding:8px 0;flex-wrap:wrap;font-size:12px; }
+.run-controls,.preview-pages { display:flex;align-items:center;gap:10px;padding:8px 0;flex-wrap:wrap;font-size:12px; }
+.mode-controls { padding:8px 0; font-size:12px; }
+.mode-controls label { margin:0 0 5px; }
+.mode-controls-row { display:flex; align-items:center; flex-wrap:wrap; gap:6px 10px; }
+.mode-controls-row > :is(select,button) { min-height:30px; margin:0; line-height:16px; }
+.mode-controls-row > select { width:auto; }
 .mode-controls select,.run-controls select { border:1px solid #d9dfdf;border-radius:7px;background:white;padding:6px;max-width:100%; }
 .mode-controls button,.rollback-button,.diff-title button { border:1px solid #d9dfdf;border-radius:7px;padding:6px 10px;background:white; }
 .mode-controls small { color:#77847f; }
