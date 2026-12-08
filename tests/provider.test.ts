@@ -75,7 +75,10 @@ test('v1 model management uses instance IDs and filters embedding models', async
     return Response.json({ models: [{ key: 'model-a', type: 'llm', loaded_instances: [{ id: 'instance-a', config: { context_length: 8192 } }] }, { key: 'embedding', type: 'embedding' }] });
   }) as typeof fetch);
   assert.equal((await p.list()).length, 1); assert.equal(await p.load('model-a', 8192), 'instance-a'); await p.unload('instance-a');
+  assert.deepEqual(requests[1].body, { model: 'model-a', context_length: 8192, echo_load_config: true });
   assert.deepEqual(requests[2].body, { instance_id: 'instance-a' });
+  const mismatch = new LMStudioProvider(defaults, (async () => Response.json({ instance_id: 'instance-a', load_config: { context_length: 4096 } })) as typeof fetch);
+  await assert.rejects(mismatch.load('model-a', 16384), /实际加载上下文.*4096.*16384/);
 });
 test('connection, auth and loading errors are actionable', async () => {
   const offline = new LMStudioProvider(defaults, (async () => { throw new TypeError('fetch failed'); }) as typeof fetch);

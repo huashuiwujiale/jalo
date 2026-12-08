@@ -21,7 +21,7 @@ export function ModelSelector({ api, value, defaultModel, service, disabled, onC
   const problem = models ? modelSelectionError(models, effective) : '';
   const name = current?.name || effective || '选择模型';
   const options = [{ value: '', name: '使用默认模型', hint: defaultModel ? findLocalModel(models || [], defaultModel)?.name || defaultModel : '尚未设置默认模型', disabled: !!(models && modelSelectionError(models, defaultModel)) },
-    ...(models || []).map(model => ({ value: model.key, name: model.name, hint: [model.instances.length ? '已加载' : '未加载', model.toolUse === false ? '不支持工具调用' : !model.instances.length ? '发送时加载' : ''].filter(Boolean).join(' · '), disabled: model.toolUse === false }))];
+    ...(models || []).map(model => ({ value: model.key, name: model.name, hint: [model.instances.length ? `已加载 · ${model.instances[0].contextLength}` : '未加载', model.toolUse === false ? '不支持工具调用' : !model.instances.length ? '发送时加载' : ''].filter(Boolean).join(' · '), disabled: model.toolUse === false }))];
   const isSelected = (id: string) => id === value || (!!value && id !== '' && current?.key === id);
   const close = (restoreFocus = false) => {
     generation.current++; setOpen(false); setPending(false);

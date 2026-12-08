@@ -108,8 +108,11 @@ export class LMStudioProvider extends HttpModelProvider implements ModelProvider
     }));
   }
   async load(key: string, contextLength: number, signal?: AbortSignal) {
-    const result = await (await this.request('/api/v1/models/load', { model: key, context_length: contextLength }, signal, 300000)).json();
+    const result = await (await this.request('/api/v1/models/load', { model: key, context_length: contextLength, echo_load_config: true }, signal, 300000)).json();
     if (typeof result.instance_id !== 'string') throw new Error('模型加载未返回有效实例 ID');
+    if (typeof result.load_config?.context_length === 'number' && result.load_config.context_length < contextLength) {
+      throw new Error(`LM Studio 实际加载上下文（${result.load_config.context_length}）小于请求的 ${contextLength}，请检查 LM Studio 设置和可用内存`);
+    }
     return result.instance_id;
   }
   async unload(instance: string, signal?: AbortSignal) { await this.request('/api/v1/models/unload', { instance_id: instance }, signal); }

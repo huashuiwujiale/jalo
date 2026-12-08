@@ -69,19 +69,25 @@ port.on('message', async ({ data }: any) => {
     if (model.toolUse === false) throw new Error('模型服务标记此模型不支持工具调用，请选择其他模型');
     if (settings.thinking && settings.thinking !== 'auto' && !model.thinking) throw new Error('当前模型未报告支持切换思考，请刷新模型列表或使用默认思考模式');
     const configuredContext = settings.contextLength;
-    settings.contextLength = Math.min(settings.contextLength, model.maxContext);
-    const instance = model.instances.find(i => i.id === input.model) || model.instances[0];
-    if (instance) {
-      settings.model = instance.id;
-      settings.contextLength = Math.min(settings.contextLength, instance.contextLength);
+    const targetContext = Math.min(configuredContext, model.maxContext);
+    settings.contextLength = targetContext;
+    if (settings.maxTokens >= targetContext / 2) throw new Error(contextLimitMessage({
+      configured: configuredContext, maximum: model.maxContext,
+      effective: targetContext, output: settings.maxTokens, provider: settings.provider,
+    }));
+    const matching = model.instances.find(i => i.id === input.model && i.contextLength === targetContext)
+      || model.instances.find(i => i.contextLength === targetContext);
+    if (matching) {
+      settings.model = matching.id;
     } else {
       emit({ type: 'progress', progress: { phase: 'loading', since: Date.now() } });
-      settings.model = await provider.load(model.key, settings.contextLength, controller.signal);
+      if (model.instances.length > 0) {
+        const loaded = model.instances.map(i => i.contextLength).join(' / ');
+        emit({ type: 'event', event: { id: randomUUID(), at: Date.now(), kind: 'notice', text: `已加载实例上下文（${loaded}）与 Jalo 设置（${targetContext}）不一致，正在自动卸载并按 ${targetContext} 重新加载…` } });
+        for (const old of model.instances) await provider.unload(old.id, controller.signal);
+      }
+      settings.model = await provider.load(model.key, targetContext, controller.signal);
     }
-    if (settings.maxTokens >= settings.contextLength / 2) throw new Error(contextLimitMessage({
-      configured: configuredContext, maximum: model.maxContext, loaded: instance?.contextLength,
-      effective: settings.contextLength, output: settings.maxTokens, provider: settings.provider,
-    }));
     const hasHistoricalAttachments = input.messages.some(message => message.attachment && message.attachment.runId !== run.id);
     const registry = new ToolRegistry({
       managedCommand: approval => controller.signal.aborted

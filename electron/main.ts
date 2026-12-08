@@ -483,7 +483,11 @@ function registerApi() {
     try { const config = settings(), provider = createProvider(config);
       const model = provider.findModel ? await provider.findModel(modelKey) : (await provider.list()).find(m => m.key === modelKey);
       if (!model) throw new Error('模型不存在');
-      if (!model.instances.length) await provider.load(modelKey, Math.min(config.contextLength, model.maxContext));
+      const targetContext = Math.min(config.contextLength, model.maxContext);
+      if (!(model.instances.length === 1 && model.instances[0].contextLength === targetContext)) {
+        for (const old of model.instances) await provider.unload(old.id);
+        await provider.load(modelKey, targetContext);
+      }
     } finally { modelOperation = false; broadcast(); pump(); }
   });
   register('models:unload', async (id: unknown) => {

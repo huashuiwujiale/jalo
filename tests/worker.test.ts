@@ -16,14 +16,14 @@ test('worker resolves the chosen model at send time, loads only when needed and 
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'jalo-model-worker-'));
   const Module = require('node:module'), originalLoad = Module._load, originalPort = (process as any).parentPort;
   try {
-    for (const scenario of ['loaded', 'unloaded', 'removed', 'incompatible', 'small-context', 'configured-context', 'model-context'] as const) {
-      const port = new EventEmitter() as any, loads: string[] = [], generated: string[] = [];
-      let unloads = 0, result: any;
+    for (const scenario of ['loaded', 'unloaded', 'removed', 'incompatible', 'small-context', 'large-context', 'configured-context', 'model-context'] as const) {
+      const port = new EventEmitter() as any, loads: Array<{ key: string; contextLength: number }> = [], unloads: string[] = [], notices: string[] = [], generated: string[] = [];
+      let result: any;
       class Provider {
         constructor(private settings: Settings) {}
-        async list() { return scenario === 'removed' ? [] : [{ key:'chosen', toolUse:scenario !== 'incompatible', maxContext:scenario === 'model-context' ? 4096 : 16384, instances:scenario === 'unloaded' ? [] : [{id:'chosen-instance',contextLength:scenario === 'small-context' ? 4096 : 16384}] }]; }
-        async load(key: string) { loads.push(key); return 'chosen-instance'; }
-        async unload() { unloads++; }
+        async list() { return scenario === 'removed' ? [] : [{ key:'chosen', toolUse:scenario !== 'incompatible', maxContext:scenario === 'model-context' ? 4096 : scenario === 'large-context' ? 65536 : 16384, instances:scenario === 'unloaded' ? [] : [{id:'chosen-instance',contextLength:scenario === 'small-context' ? 4096 : scenario === 'large-context' ? 32768 : 16384}] }]; }
+        async load(key: string, contextLength: number) { loads.push({ key, contextLength }); return 'chosen-instance'; }
+        async unload(id: string) { unloads.push(id); }
         async generate(_messages: Message[], _tools: unknown, _signal: AbortSignal, _delta: unknown, forceTool?: string) {
           generated.push(this.settings.model);
           return forceTool ? { message:{role:'assistant',content:null,tool_calls:[call('probe','capability_check',{ok:true})]}, finishReason:'tool_calls' }
@@ -32,7 +32,10 @@ test('worker resolves the chosen model at send time, loads only when needed and 
       }
       let resolveDone: () => void;
       const done = new Promise<void>(resolve => { resolveDone = resolve; });
-      port.postMessage = (event: any) => { if(event.type === 'done') { result=event; resolveDone(); } };
+      port.postMessage = (event: any) => {
+        if (event.type === 'event' && event.event?.kind === 'notice') notices.push(event.event.text);
+        if (event.type === 'done') { result = event; resolveDone(); }
+      };
       Module._load = function(id: string, ...args: any[]) { return id === './providers' ? { createProvider:(settings: Settings) => new Provider(settings) } : originalLoad.call(this,id,...args); };
       (process as any).parentPort=port;
       delete require.cache[require.resolve('../engine/worker.ts')]; require('../engine/worker.ts');
@@ -40,13 +43,16 @@ test('worker resolves the chosen model at send time, loads only when needed and 
       try {
         port.emit('message',{data:{type:'start',root:home,backupDir:path.join(home,'backups'),settings:{...defaults,model:'chosen',contextLength:scenario === 'configured-context' ? 4096 : defaults.contextLength},input:{projectId:'p',model:'chosen',messages:[{role:'user',content:'继续上一轮对话'}],changes:[],run:{id:'r',mode:'plan',references:[]}}}});
         await done; assert.ok(result,`worker timed out: ${scenario}`);
-        assert.equal(unloads,0);
-        assert.deepEqual(loads,scenario === 'unloaded' ? ['chosen'] : []);
-        if(scenario === 'removed' || scenario === 'incompatible' || scenario.endsWith('-context')) {
+        const expectsReload = scenario === 'small-context' || scenario === 'large-context';
+        assert.deepEqual(unloads, expectsReload ? ['chosen-instance'] : []);
+        assert.deepEqual(loads, scenario === 'unloaded' || expectsReload ? [{ key: 'chosen', contextLength: 16384 }] : []);
+        if (expectsReload) {
+          const expectedOld = scenario === 'small-context' ? '4096' : '32768';
+          assert.ok(notices.some(n => n.includes(expectedOld) && n.includes('16384')), notices.join(';'));
+        }
+        if(scenario === 'removed' || scenario === 'incompatible' || scenario === 'configured-context' || scenario === 'model-context') {
           assert.equal(result.status,'failed'); assert.deepEqual(generated,[]);
-          if (scenario === 'small-context') {
-            for (const detail of ['实际可用 4096', '最大输出 2048', 'Jalo 设置 16384', '已加载实例 4096', 'LM Studio', '重新加载']) assert.ok(result.error.includes(detail), detail);
-          } else if (scenario === 'configured-context') {
+          if (scenario === 'configured-context') {
             assert.match(result.error, /Jalo 设置 4096/); assert.match(result.error, /提高上下文长度/); assert.doesNotMatch(result.error, /卸载/);
           } else if (scenario === 'model-context') {
             assert.match(result.error, /模型上限 4096/); assert.match(result.error, /选择支持更大上下文的模型/);
