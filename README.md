@@ -8,13 +8,13 @@ Jalo 是佳乐（Jiale）发起的本地编程助手，名字取自「佳乐」�
 
 Jalo 是一个面向 macOS 的本地编程助手。它连接 LM Studio 或 Ollama 中运行的本地模型，让模型在你选择的项目里读取代码、生成修改，并在每次终端命令执行前征求确认。
 
-> 当前支持开发运行及本机生成的 macOS ARM64 DMG。安装包使用本地临时签名，未做 Apple Developer ID 签名或公证，尚未提供面向公众的正式发行包。模型能力会直接影响任务完成质量；Jalo 负责限制权限、验证写入并如实记录结果，不保证每个本地模型都能完成复杂改动。
+> 当前支持开发运行及 macOS ARM64 预发布安装包。安装包使用临时签名，未做 Apple Developer ID 签名或公证。模型能力会直接影响任务完成质量；Jalo 负责限制权限、验证写入并如实记录结果，不保证每个本地模型都能完成复杂改动。
 
 ## 安装版：安装、更新与排查
 
 ### 安装到自己的 Mac
 
-现有打包配置面向 **Apple Silicon（ARM64）Mac**。在本机生成的安装包位于 `release/Jalo-<版本>-mac-arm64.dmg`；这里的配置不代表 GitHub 上已经发布可下载的安装包。
+安装包面向 **Apple Silicon（ARM64）Mac**。从 [GitHub Releases](https://github.com/huashuiwujiale/jalo/releases) 下载 `Jalo-<版本>-mac-arm64.dmg`。本机打包的安装包也可在 `release/` 中找到。
 
 1. 退出正在运行的 Jalo 开发版或安装版。
 2. 打开 DMG，把 **Jalo** 拖入 **Applications（应用程序）**。
@@ -247,7 +247,7 @@ SQLite 使用 Node.js 22.14+ / Electron 内置的 `node:sqlite`，无需额外�
 - GitHub：[huashuiwujiale/jalo](https://github.com/huashuiwujiale/jalo)
 - 作者：佳乐（Jiale）
 - 英文简介：A local-first coding assistant powered by your own models.
-- 当前阶段：macOS 开发版与个人使用的本地签名 DMG；尚未发布经 Apple 公证的正式发行包。
+- 当前阶段：macOS 开发版与使用临时签名的 Apple Silicon 预发布 DMG。
 - 许可证：[MIT](LICENSE)
 
 聊天输入框会为 LM Studio 明确报告支持思考开关的模型显示“思考开 / 关”。选择按聊天保存，在发送时固定到该轮及追加队列，续接也使用当前选择；运行中不可切换。全局思考设置仍是新聊天的默认值。
