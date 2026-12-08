@@ -77,7 +77,7 @@ test('explaining tools without claiming execution remains a normal response with
   try {
     assert.equal((x.events.at(-1) as any).status, 'completed');
     assert.deepEqual((x.events.at(-1) as any).evidence.changedFiles, []);
-    assert.ok(x.events.some(e => e.type === 'event' && e.event.kind === 'notice' && e.event.text.includes('未产生实际修改')));
+    assert.ok(!x.events.some(e => e.type === 'event' && e.event.kind === 'notice' && e.event.text.includes('未产生实际修改')));
   } finally { await x.cleanup(); }
 });
 test('rejected writes and denied commands cannot support a successful execution claim', async () => {

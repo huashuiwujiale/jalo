@@ -26,3 +26,13 @@ test('legacy grouping never crosses messages or runs, terminal output stays sepa
   const rows = groupToolEvents([event('1','tool','read_file {}'),event('o','output','output'),event('m','message','hello'),event('2','tool','read_file 结果\ntext'),event('3','tool','edit_file {}',{runId:'a'}),event('4','error','工具未成功：error',{runId:'b'})]);
   assert.equal(rows.length,5);assert.equal(rows[2].kind,'tool');assert.equal(rows[4].kind,'error');
 });
+test('only the redundant system notice is hidden for a read-only reply', () => {
+  const text = '本轮回复已结束，文件工具未产生实际修改。';
+  const events = [
+    event('reply', 'message', text, { role: 'assistant' }),
+    event('legacy', 'notice', text),
+    event('change', 'notice', '本轮文件工具实际修改 1 个文件'),
+    event('failed', 'error', '候选内容语法检查失败，未写入'),
+  ];
+  assert.deepEqual(groupToolEvents(events).map(row => row.id), ['reply', 'change', 'failed']);
+});

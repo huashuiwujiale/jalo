@@ -1,5 +1,6 @@
 import type { Event, EventCursor, EventPage, Run, Task } from './types';
 export const historyPageSize = 100;
+export const legacyNoChangeNotice = '本轮回复已结束，文件工具未产生实际修改。';
 
 interface EventIndex { events: Event[]; length: number; first?: string; last?: string; positions: Map<string, number> }
 const eventIndexes = new WeakMap<Task, EventIndex>();
@@ -66,7 +67,7 @@ export function recoverPlanText(task: Task, run: Run): string | undefined {
   if (reply < 0 || !events[reply].text.trim()) return undefined;
   const after = events.slice(reply + 1);
   if (after.some(e => e.kind === 'tool' || e.kind === 'error')) return undefined;
-  return after.some(e => e.kind === 'notice' && e.text === '本轮回复已结束，文件工具未产生实际修改。') ? events[reply].text : undefined;
+  return after.some(e => e.kind === 'notice' && e.text === legacyNoChangeNotice) ? events[reply].text : undefined;
 }
 
 export function linkedPlanContext(plan: Run, files: string[]): string {

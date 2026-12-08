@@ -40,7 +40,9 @@ export function RunResult({ run }: { run: RunView }) {
   const restored = run.changes.filter(c => c.state === 'reverted');
   const uncertain = run.changes.filter(c => c.state === 'prepared' || c.state === 'uncertain' || c.hasPendingWrite);
   const checks = run.checks.reduce((r, c) => ({ ...r, [c.status]: r[c.status] + 1 }), { passed: 0, failed: 0, skipped: 0 });
-  return <section className="run-result"><strong>{written.length ? '修改已写入，待验收' : restored.length ? '本轮修改已回退' : run.mode === 'execute' ? '本轮未产生已核验的文件修改' : `${modeLabels[run.mode]}轮次 · 只读`}</strong>
+  if (!written.length && !restored.length && !uncertain.length && !checks.failed) return null;
+  const title = written.length ? '修改已写入，待验收' : restored.length ? '本轮修改已回退' : uncertain.length ? '文件写入待核验' : '文件检查失败';
+  return <section className="run-result"><strong>{title}</strong>
     <p className="run-model">本轮模型：{run.model || '未记录'}{run.thinking && ` · 思考${run.thinking === 'on' ? '开' : run.thinking === 'off' ? '关' : '默认'}`}</p>{run.gitReview && <p>Git 审查目标：{run.gitReview.path} · 展示提交时捕获的差异</p>}
     <p>当前保留修改 {written.length} 个文件 · 已回退 {restored.length} 个文件 · 检查通过 {checks.passed} 次 / 失败 {checks.failed} 次 / 未完整检查 {checks.skipped} 次</p>
     {!!uncertain.length && <p className="reference-error">这些文件的最近一次写入尚未核验：{uncertain.map(c => c.path).join('、')}。回退要求磁盘内容与上一次已核验的写入一致。</p>}

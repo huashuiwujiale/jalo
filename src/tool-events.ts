@@ -1,4 +1,5 @@
 import type { Event } from '../shared/types';
+import { legacyNoChangeNotice } from '../shared/task-history';
 export type ToolGroup = { kind: 'tool-group'; id: string; call: Event; name: string; result?: Event; errors: Event[] };
 export function groupToolEvents(events: Event[]): (Event | ToolGroup)[] {
   const rows: (Event | ToolGroup)[] = [];
@@ -19,7 +20,7 @@ export function groupToolEvents(events: Event[]): (Event | ToolGroup)[] {
     if (group && (event.toolPhase === 'result' || resultName === group.name)) {
       group.result = event; if (pending === group) pending = undefined; continue;
     }
-    rows.push(event);
+    if (event.kind !== 'notice' || event.text !== legacyNoChangeNotice) rows.push(event);
     // Legacy logs may only be combined inside an uninterrupted tool sequence.
     pending = undefined;
   }

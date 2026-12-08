@@ -162,6 +162,7 @@ app.whenReady().then(async()=>{
   server=await createServer({root:project,cacheDir:path.join(home,'vite-cache'),server:{host:'127.0.0.1',port:0}});await server.listen();
   const url=`http://127.0.0.1:${server.httpServer.address().port}`;await openWindow(url);
   await waitFor("window.smokePrompt==='草稿 A'");
+  assert.equal(await js("!!document.querySelector('.run-result')"),false);
   assert.ok(await js(`(()=>{const row=document.querySelector('.mode-controls-row');
     const [mode,file,hint]=Array.from(row.children).map(node=>node.getBoundingClientRect());
     const center=rect=>rect.top+rect.height/2;
@@ -298,6 +299,7 @@ app.whenReady().then(async()=>{
   fixtureUpdate(rollbackTask);
   await js(`(()=>{const select=document.querySelector('[aria-label="选择轮次"]');select.selectedIndex=2;select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   await waitFor("document.querySelector('.rollback-button') && !document.querySelector('.rollback-button').disabled");
+  assert.match(await js("document.querySelector('.run-result').textContent"),/修改已写入/);
   await js("document.querySelector('.rollback-button').click()");
   await waitFor("document.querySelector('.rollback-modal header small')?.textContent.startsWith('A · ')");
   await js("document.querySelector('.rollback-modal footer button').click()");
