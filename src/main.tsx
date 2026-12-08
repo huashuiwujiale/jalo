@@ -6,6 +6,7 @@ import type { Mode, FileReference, Api, Snapshot, TaskSummary, Project, GitRevie
 import { busyStatuses, defaults } from '../shared/types';
 import { modelServiceKey, modelServiceName } from '../shared/model-service';
 import './style.css';
+import './context-usage.css';
 import { ContinuationDialog } from './continuation-dialog';
 import { GitPanel } from './git-panel';
 import { CommandPanel } from './command-panel';
@@ -118,7 +119,14 @@ function App() {
   const composerLocked = !!selected?.archivedAt || (!!selected && (!task || detail.loading || !!detail.error));
   const modelService = modelServiceKey(state.settings);
   const effectiveModel = model || state.settings.model;
-  const modelError = modelValidation?.service === modelService && modelValidation.model === effectiveModel ? modelValidation.error : '';
+  const validatedModel = modelValidation?.service === modelService && modelValidation.model === effectiveModel ? modelValidation : undefined;
+  const modelError = validatedModel?.error || '';
+  const nextContextLimit = effectiveModel && !modelError
+    ? Math.min(state.settings.contextLength, validatedModel?.maxContext ?? state.settings.contextLength)
+    : undefined;
+  const contextRun = selected?.currentRunId
+    ? task?.runs?.find(item => item.id === selected.currentRunId)
+    : !isBusy ? task?.runs?.at(-1) : undefined;
   const run = task?.runs?.find(r => r.id === runId) || task?.runs?.at(-1);
   const reviewTarget = gitReview || (mode === 'review' ? run?.gitReview : undefined);
   const invalidReferences = references.some(r => r.projectId !== projectId);
@@ -132,7 +140,7 @@ function App() {
     pendingPosition.current = { ...captureCurrent(), top: 0, follow: true, anchor: undefined, offset: undefined };
     setViewRevision(n => n + 1); await history.loadLatest();
   }
-  const thinkingCapability = modelValidation?.service === modelService && modelValidation.model === effectiveModel ? modelValidation.thinking : undefined;
+  const thinkingCapability = validatedModel?.thinking;
   const thinkingOn = thinking === 'on' || (thinking === 'auto' && (state.settings.provider !== 'ollama' && state.settings.lmStudioReasoning === 'off' ? false : thinkingCapability?.default !== false));
   const requestThinking = thinkingCapability ? thinking : 'auto';
   function persistView(view: SessionView) {
@@ -301,7 +309,6 @@ function App() {
         {task?.archivedAt && <div className="archived-banner"><span>此任务已归档，恢复后可继续对话。</span><button onClick={() => api.archiveTask(task.id, false).catch(fail)}>恢复任务</button></div>}
         {!!task?.followups?.length && <div className="followup-list">{task.followups.map(value => <div key={value.id}><span>{value.kind === 'steer' ? '等待当前任务接收' : '等待下一轮'}：{value.prompt}</span>{!isBusy && <button disabled={sending} onClick={() => api.runFollowup(task.id, value.id).catch(fail)}>发送这条</button>}{(value.kind === 'queue' || !isBusy) && <button onClick={() => api.cancelFollowup(task.id, value.id).catch(fail)}>取消</button>}</div>)}</div>}
         {task && <TaskProgress task={task}/>}
-        <ContextMeter usage={run?.contextUsage}/>
         {task && !isBusy && <button className="continuation-action" disabled={sending || composerLocked || !!task.archivedAt || !!evaluating || !task.currentRunId} onClick={() => setContinuationOpen(true)}>从最新轮次整理上下文并续接</button>}
         {task?.approval && <ApprovalCard approval={task.approval} onDecision={allow => api.approve(task.id, task.approval!.id, allow).catch(fail)}/>}
         <div className="mode-controls"><label>任务模式 <select aria-label="任务模式" value={mode} disabled={sending || composerLocked || isBusy} onChange={e => { setMode(e.target.value as Mode); setGitReview(undefined); }}>{Object.entries(modeLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><button disabled={!project || sending || referencePending || isBusy || composerLocked || references.length >= 8} onClick={() => setPicker({})}>@ 引用文件</button><small>{mode === 'execute' ? '项目内自动写入，支持安全回退' : mode === 'plan' ? '只读分析，确认计划后执行' : reviewTarget ? `只读审查 Git 差异：${reviewTarget.path}` : '只审查右侧选定轮次，禁止自动修复'}</small>{reviewTarget && <button onClick={() => { setGitReview(undefined); setMode('execute'); }} disabled={sending || isBusy}>取消 Git 审查</button>}</div>
@@ -309,7 +316,9 @@ function App() {
         <div className={`composer ${composerLocked ? 'busy' : ''}`}><MentionInput key={`${projectId}:${taskId}`} api={api} project={project} placeholder={task?.archivedAt ? '恢复任务后可继续对话' : isBusy ? '补充文字要求：排队发送或调整当前任务…' : '描述任务，输入 @ 引用文件…'} value={prompt} references={references} disabled={composerLocked || sending} canAdd={!isBusy && references.length < 8} onChange={setPrompt} onChoose={ref=>setReferences(old=>[...old.filter(r=>!(r.projectId===ref.projectId && r.path===ref.path)),ref].slice(0,8))} onPending={setReferencePending} submit={()=>void submit()}/><div className="composer-toolbar"><label className="composer-project" title={project?.path || '选择任务所在项目'}><Folder size={13}/><select aria-label="切换任务项目" value={projectId} disabled={sending || !state.projects.length} onChange={e => chooseProject(e.target.value)}>
           {!projectId && <option value="" disabled>未选择项目</option>}
           {state.projects.map(p => <option key={p.id} value={p.id}>{state.projects.filter(other => other.name === p.name).length > 1 ? `${p.name} — ${p.path}` : p.name}</option>)}
-        </select><ChevronDown size={12}/></label><div className="composer-actions"><ModelSelector key={`${projectId}:${taskId}`} api={api} value={model} defaultModel={state.settings.model} service={modelService} disabled={sending || composerLocked || isBusy || !!evaluating} onChange={setModel} onValidation={setModelValidation} settings={() => setSettingsOpen(true)}/>{thinkingCapability && <button type="button" className="composer-thinking" aria-label="切换思考" aria-pressed={thinkingOn} disabled={sending || composerLocked || isBusy || !!evaluating} title="切换本聊天的思考模式；下次发送生效，运行中的任务保持不变" onClick={() => setThinking(thinkingOn ? 'off' : 'on')}>思考{thinkingOn ? '开' : '关'}</button>}{isBusy ? <><select aria-label="追加要求方式" value={followupKind} onChange={e => setFollowupKind(e.target.value as 'queue' | 'steer')}><option value="queue">排队发送</option><option value="steer" disabled={selected?.status === 'queued'}>调整当前任务</option></select><button className="send" aria-label="发送追加要求" disabled={sending || !prompt.trim()} onClick={() => void submit()}><ArrowUp size={16}/></button><span className="working-label"><LoaderCircle size={12} className="spin"/>{statusText[selected!.status]}</span><button className="send stop" aria-label="停止任务" onClick={() => api.stop(selected!.id).catch(fail)}><Square size={14}/></button></> : <><span className="shortcut">⌘ ↵ 发送</span><button className="send" aria-label="发送任务" disabled={!prompt.trim() || sending || referencePending || invalidReferences || composerLocked} onClick={() => submit()}>{sending ? <LoaderCircle size={18} className="spin"/> : <ArrowUp size={19}/>}</button></>}</div></div></div>
+        </select><ChevronDown size={12}/></label><div className="composer-actions">
+          <ContextMeter key={`context:${viewKey(projectId, taskId)}`} usage={contextRun?.contextUsage} running={isBusy} nextLimit={nextContextLimit} draft={prompt}/>
+          <ModelSelector key={`${projectId}:${taskId}`} api={api} value={model} defaultModel={state.settings.model} service={modelService} disabled={sending || composerLocked || isBusy || !!evaluating} onChange={setModel} onValidation={setModelValidation} settings={() => setSettingsOpen(true)}/>{thinkingCapability && <button type="button" className="composer-thinking" aria-label="切换思考" aria-pressed={thinkingOn} disabled={sending || composerLocked || isBusy || !!evaluating} title="切换本聊天的思考模式；下次发送生效，运行中的任务保持不变" onClick={() => setThinking(thinkingOn ? 'off' : 'on')}>思考{thinkingOn ? '开' : '关'}</button>}{isBusy ? <><select aria-label="追加要求方式" value={followupKind} onChange={e => setFollowupKind(e.target.value as 'queue' | 'steer')}><option value="queue">排队发送</option><option value="steer" disabled={selected?.status === 'queued'}>调整当前任务</option></select><button className="send" aria-label="发送追加要求" disabled={sending || !prompt.trim()} onClick={() => void submit()}><ArrowUp size={16}/></button><span className="working-label"><LoaderCircle size={12} className="spin"/>{statusText[selected!.status]}</span><button className="send stop" aria-label="停止任务" onClick={() => api.stop(selected!.id).catch(fail)}><Square size={14}/></button></> : <><span className="shortcut">⌘ ↵ 发送</span><button className="send" aria-label="发送任务" disabled={!prompt.trim() || sending || referencePending || invalidReferences || composerLocked} onClick={() => submit()}>{sending ? <LoaderCircle size={18} className="spin"/> : <ArrowUp size={19}/>}</button></>}</div></div></div>
         <div className="composer-caption"><ShieldCheck size={12}/>推理由你配置的 {modelServiceName(state.settings)} 提供<span>Jalo / 开发版</span></div>
       </div>
     </main>

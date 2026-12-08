@@ -40,6 +40,7 @@ test('runner reports real request and tool boundaries, including a new wait afte
     assert.equal((x.events.at(-1) as any).status,'completed');
     const usageEvents = x.events.filter((e): e is Extract<EngineEvent,{type:'context'}> => e.type === 'context');
     assert.equal(usageEvents.length,2);
+    assert.ok(x.events.indexOf(usageEvents[0]) < x.events.indexOf(progress[1]));
     assert.equal(usageEvents[0].usage.contextLength,defaults.contextLength);
     assert.ok(usageEvents[1].usage.inputTokens > usageEvents[0].usage.inputTokens);
   } finally { await x.cleanup(); }
@@ -132,7 +133,7 @@ test('compaction is persisted before requesting the model, including when genera
     const usage=events.find(e=>e.type==='context');assert.ok(usage?.type==='context');assert.equal(usage.usage.compactions,1);
     assert.equal((events.at(-1) as any).status,'failed');
     requests.length=0;events.length=0;
-    await new TaskRunner(provider,registry,defaults,emit,signal.signal).run({messages:[{role:'user',content:'要求'.repeat(50000)}]},false);
+    await new TaskRunner(provider,registry,defaults,emit,signal.signal).run({messages:[{role:'user',content:'要求'.repeat(50000)}]});
     assert.equal(requests.length,0);assert.ok(events.some(e=>e.type==='context' && e.usage.inputTokens>e.usage.contextLength));
     assert.match((events.at(-1) as any).error,/上下文/);
   } finally {await fs.rm(root,{recursive:true,force:true});}

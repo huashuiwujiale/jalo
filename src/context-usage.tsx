@@ -1,17 +1,46 @@
-import React from 'react';
+import React, { useId, useMemo } from 'react';
 import type { ContextUsage } from '../shared/context';
 
-export function ContextMeter({ usage }: { usage?: ContextUsage }) {
-  if (!usage) return null;
-  const reserved = usage.inputTokens + usage.outputReserve + usage.safetyReserve;
-  const percent = Math.ceil(reserved / usage.contextLength * 100);
-  const number = (n: number) => n.toLocaleString('zh-CN');
-  return <details className="context-usage">
-    <summary>上下文估算 · {percent}%（含预留）{usage.compactions > 0 ? ` · 本轮压缩 ${usage.compactions} 次` : ''}</summary>
-    <progress aria-label="上下文估算占用（含输出和安全预留）" max={usage.contextLength} value={Math.min(reserved,usage.contextLength)}/>
-    <p>最近整理的输入约 {number(usage.inputTokens)} tokens（含工具定义 {number(usage.toolTokens)}）；输出预留 {number(usage.outputReserve)}，安全预留 {number(usage.safetyReserve)}，模型可用上限 {number(usage.contextLength)}。</p>
-    {usage.beforeTokens > usage.inputTokens && <p>此次压缩：输入约 {number(usage.beforeTokens)} → {number(usage.inputTokens)} tokens。</p>}
-    {reserved > usage.contextLength && <p>超出预留预算，当前上下文无法安全发送；请缩小任务或调整上下文设置。</p>}
-    <small>按文本字节估算，并非模型实际 token 计数。记录保留至本轮结束；语法通过和模型总结均不代表任务已验收。</small>
-  </details>;
+const format = new Intl.NumberFormat('zh-CN');
+
+export function ContextMeter({ usage, running = false, nextLimit, draft = '' }: {
+  usage?: ContextUsage; running?: boolean; nextLimit?: number; draft?: string;
+}) {
+  const id = useId();
+  const draftTokens = useMemo(() => Math.ceil(new TextEncoder().encode(draft.trim()).byteLength / 2), [draft]);
+  const reserved = usage ? usage.inputTokens + usage.outputReserve + usage.safetyReserve : 0;
+  const percent = usage ? Math.ceil(reserved / usage.contextLength * 100) : undefined;
+  const remaining = Math.max(0, 100 - (percent ?? 0));
+  const label = running ? '当前轮次' : '最近一轮';
+  const status = usage ? `${label}上下文估算，预算占用 ${percent}%，剩余 ${remaining}%` : '上下文用量';
+
+  return <>
+    <button type="button" className="composer-context" popoverTarget={id} aria-label={status}
+      title={usage ? `${status} · 输入 ${format.format(usage.inputTokens)} / ${format.format(usage.contextLength)} Token` : status}
+      data-level={percent === undefined ? 'unknown' : percent > 100 ? 'over' : percent >= 80 ? 'near' : 'normal'}>
+      <span aria-hidden="true" className="context-ring" style={{ '--context-fill': `${Math.min(100, percent ?? 0)}%` } as React.CSSProperties}/>
+      {percent !== undefined && <span>{percent}%</span>}
+    </button>
+    <section id={id} popover="auto" className="context-usage" aria-label="上下文用量详情">
+      <strong>{usage ? `${label}上下文估算` : '上下文估算'}</strong>
+      {usage ? <>
+        <p className="context-usage-total">预算占用 {percent}% · 剩余 {remaining}%</p>
+        <progress aria-label="上下文预算占用（含输出和安全预留）" max={usage.contextLength} value={Math.min(reserved, usage.contextLength)}/>
+        <dl>
+          <div><dt>输入估算</dt><dd>{format.format(usage.inputTokens)} Token</dd></div>
+          <div><dt>其中工具定义</dt><dd>{format.format(usage.toolTokens)}</dd></div>
+          <div><dt>输出预留</dt><dd>{format.format(usage.outputReserve)}</dd></div>
+          <div><dt>安全预留</dt><dd>{format.format(usage.safetyReserve)}</dd></div>
+          <div><dt>总容量</dt><dd>{format.format(usage.contextLength)} Token</dd></div>
+        </dl>
+        {!!usage.compactions && <p>本轮压缩 {usage.compactions} 次{usage.beforeTokens > usage.inputTokens && ` · ${format.format(usage.beforeTokens)} → ${format.format(usage.inputTokens)} Token`}</p>}
+        {reserved > usage.contextLength && <p className="context-overflow">已超出预算 {format.format(reserved - usage.contextLength)} Token</p>}
+        <small>占用含输出和安全预留，按文本字节估算。</small>
+      </> : <p>{running ? '正在等待本轮上下文统计…' : '发送后显示完整上下文用量。'}</p>}
+      {!running && (nextLimit !== undefined || draftTokens > 0) && <div className="context-draft">
+        {nextLimit !== undefined && <p>下一轮上下文上限约 {format.format(nextLimit)} Token</p>}
+        {draftTokens > 0 && <p>草稿文字约 {format.format(draftTokens)} Token</p>}
+      </div>}
+    </section>
+  </>;
 }

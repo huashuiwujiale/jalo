@@ -62,6 +62,8 @@ export class TaskRunner {
       const instructions = await this.tools.projectInstructions();
       messages = [{ role: 'system', content: runnerPrompt(this.tools.mode()) + '\n\n' + instructions }, ...task.messages.filter(m => m.role !== 'system')];
       this.emit({ type: 'messages', messages });
+      this.signal.throwIfAborted();
+      prepareContext();
       if (checkCapability) {
         this.progress('probing');
         this.notice('正在验证模型的结构化工具调用能力…');
@@ -75,7 +77,7 @@ export class TaskRunner {
       for (let step = 0; step < this.settings.maxSteps; step++) {
         this.progress('preparing', step + 1);
         this.signal.throwIfAborted();
-        prepareContext(retryPrompt ? { role: 'user', content: retryPrompt } : undefined);
+        if (step > 0) prepareContext(retryPrompt ? { role: 'user', content: retryPrompt } : undefined);
         this.notice(`执行步骤 ${step + 1} / ${this.settings.maxSteps}`);
         let completion: Completion;
         let emptyRetries = 0;

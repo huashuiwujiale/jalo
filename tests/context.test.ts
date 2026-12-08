@@ -81,7 +81,8 @@ test('internal memory persists through JSON but is excluded from model payload a
   assert.ok(usage.toolTokens>0);assert.equal(usage.safetyReserve,1639);
   const html=renderToStaticMarkup(React.createElement(ContextMeter,{usage:{...usage,compactions:2,beforeTokens:9000}}));
   assert.match(html,/估算/);assert.match(html,/压缩 2 次/);assert.match(html,/输出预留/);assert.match(html,/9,000/);
-  assert.equal(renderToStaticMarkup(React.createElement(ContextMeter,{})),'');
+  const draft=renderToStaticMarkup(React.createElement(ContextMeter,{nextLimit:8192,draft:'测试'}));
+  assert.match(draft,/下一轮上下文上限约 8,192 Token/);assert.match(draft,/草稿文字约 3 Token/);assert.doesNotMatch(draft,/预算占用/);
 });
 
 test('oversized latest reads retain source lines and complete tool pairs instead of only a summary', () => {
