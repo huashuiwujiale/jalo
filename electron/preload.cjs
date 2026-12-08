@@ -47,6 +47,7 @@ contextBridge.exposeInMainWorld('localCode', Object.freeze({
   previewRollback: (taskId, runId, path) => ipcRenderer.invoke('rollback:preview', { taskId, runId, path }),
   confirmRollback: token => ipcRenderer.invoke('rollback:confirm', token),
   addFollowup: input => ipcRenderer.invoke('task:followup', input),
+  steerFollowup: input => ipcRenderer.invoke('task:followup-steer', input),
   cancelFollowup: (taskId, id) => ipcRenderer.invoke('task:followup-cancel', { taskId, id }),
   runFollowup: (taskId, id) => ipcRenderer.invoke('task:followup-run', { taskId, id }),
   submit: input => ipcRenderer.invoke('task:submit', input),

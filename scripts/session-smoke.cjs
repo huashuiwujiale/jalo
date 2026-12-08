@@ -94,6 +94,30 @@ ipcMain.handle('task:submit',(event,input)=>{
   win.webContents.send('app:update',{sequence,catalogVersion,tasks:[taskSummary(state.tasks.find(task=>task.id===id),revisions.get(id))]});return id;
 });
 function fixtureUpdate(task){revisions.set(task.id,(revisions.get(task.id)||0)+1);sequence++;catalogVersion++;win.webContents.send('app:update',{sequence,catalogVersion,tasks:[taskSummary(task,revisions.get(task.id))]});}
+ipcMain.handle('task:followup',(event,{taskId,prompt,kind})=>{
+  sender(event);
+  assert.equal(kind,'queue');
+  const task=state.tasks.find(item=>item.id===taskId);
+  const value={id:randomUUID(),prompt,kind,createdAt:Date.now(),model:task.model,mode:task.mode||'execute'};
+  (task.followups??=[]).push(value);
+  fixtureUpdate(task);
+  return value.id;
+});
+ipcMain.handle('task:followup-steer',(event,{taskId,runId,id})=>{
+  sender(event);
+  const task=state.tasks.find(item=>item.id===taskId);
+  assert.equal(runId,task.currentRunId);
+  const value=task.followups.find(item=>item.id===id);
+  assert.equal(value.kind,'queue');
+  value.kind='steer';
+  fixtureUpdate(task);
+});
+ipcMain.handle('task:followup-cancel',(event,{taskId,id})=>{
+  sender(event);
+  const task=state.tasks.find(item=>item.id===taskId);
+  task.followups=task.followups.filter(item=>item.id!==id);
+  fixtureUpdate(task);
+});
 ipcMain.handle('task:rename',(event,input)=>{sender(event);const task=state.tasks.find(task=>task.id===input.taskId);task.title=input.title;fixtureUpdate(task);});
 ipcMain.handle('task:archive',(event,input)=>{sender(event);const task=state.tasks.find(task=>task.id===input.taskId);if(input.archived)task.archivedAt=Date.now();else delete task.archivedAt;fixtureUpdate(task);});
 const js=async code=>{try{return await win.webContents.executeJavaScript(code);}catch(error){console.error('Failed UI expression:',code);throw error;}};
@@ -250,6 +274,21 @@ app.whenReady().then(async()=>{
   await js(`(()=>{const select=document.querySelector('[aria-label="选择轮次"]');select.selectedIndex=1;select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   assert.equal(await js("document.querySelector('.composer-context').textContent"),'82%');
   await js("document.querySelector('.composer-context').click()");
+  assert.equal(await js("!!document.querySelector('[aria-label=追加要求方式]')"),false);
+  await input('补充要求一');
+  await js("document.querySelector('[aria-label=追加到队列]').click()");
+  await waitFor("window.smokePrompt==='' && document.querySelector('.followup-prompt')?.textContent==='补充要求一'");
+  await input('补充要求二');
+  await js("document.querySelector('.mention-editor').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',metaKey:true,bubbles:true}))");
+  await waitFor("document.querySelectorAll('.followup-list li').length===2");
+  assert.ok(await js("document.querySelector('.followup-list').getBoundingClientRect().top < document.querySelector('.composer').getBoundingClientRect().top"));
+  await js("document.querySelectorAll('.followup-list [aria-label=删除追加要求]')[1].click()");
+  await waitFor("document.querySelectorAll('.followup-list li').length===1");
+  await waitFor("!document.querySelector('.followup-list li button').disabled");
+  await js("document.querySelector('.followup-list li button').click()");
+  await waitFor("document.querySelector('.followup-list [role=status]')?.textContent==='等待本轮接收'");
+  assert.deepEqual(rollbackTask.followups.map(({prompt,kind})=>({prompt,kind})),[{prompt:'补充要求一',kind:'steer'}]);
+  rollbackTask.followups=[];
   rollbackTask.status = rollbackRun.status = 'completed';
   fixtureUpdate(rollbackTask);
   await js(`(()=>{const select=document.querySelector('[aria-label="选择轮次"]');select.selectedIndex=2;select.dispatchEvent(new Event('change',{bubbles:true}));})()`);

@@ -134,6 +134,7 @@ export interface Api {
   loadModel(key: string): Promise<void>;
   unloadModel(instance: string): Promise<void>;
   addFollowup(input: { taskId: string; prompt: string; kind: 'queue' | 'steer' }): Promise<string>;
+  steerFollowup(input: { taskId: string; runId: string; id: string }): Promise<void>;
   cancelFollowup(taskId: string, id: string): Promise<void>;
   runFollowup(taskId: string, id: string): Promise<string>;
   submit(input: SubmitInput): Promise<string>;

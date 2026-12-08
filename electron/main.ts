@@ -643,7 +643,11 @@ function registerApi() {
       ...(attachmentContent ? { attachment: { runId: run.id, summary: attachmentSummary.join('；') } } : {}) });
     task.events.push({ id: randomUUID(), at: Date.now(), kind: 'message', role: 'user', text: input.prompt, runId: run.id });
     task.model = config.model; task.status = 'queued'; task.queuedAt = Date.now(); task.error = undefined; task.approval = undefined; task.lastRun = undefined;
-    if (followupId) task.followups = task.followups?.filter(f => f.id !== followupId);
+    if (task.followups?.length) {
+      // 未被上一轮接收的引导回到队列，避免改变新的轮次。
+      task.followups = task.followups.filter(item => item.id !== followupId)
+        .map(item => item.kind === 'steer' ? { ...item, kind: 'queue' } : item);
+    }
     configs.set(task.id, config); persist(task); diagnostics.record({ event: 'task_queued', taskId: task.id, runId: run.id }); pump(); return task.id;
     } finally { projectLocks.delete(input.projectId); releaseTasks(); }
   };
@@ -679,6 +683,30 @@ function registerApi() {
       task.followups ??= []; task.followups.push(value); persist(task);
       if (input.kind === 'steer') active!.worker.postMessage({ type: 'steer', runId: run!.id, followup: value });
       return value.id;
+    } finally { releaseTasks(); }
+  });
+  register('task:followup-steer', (raw: unknown) => {
+    const input = z.object({ taskId: uuid, runId: uuid, id: uuid }).strict().parse(raw);
+    try {
+      const task = readTask(input.taskId), run = currentRun(task);
+      if (task.archivedAt || active?.task.id !== task.id || run?.id !== input.runId || run.progress?.phase === 'stopping') {
+        throw new Error('当前轮次已变化或正在停止，请查看最新追加状态');
+      }
+      const worker = active.worker;
+      const queue = task.followups || [];
+      const index = queue.findIndex(item => item.id === input.id);
+      if (index < 0) throw new Error('追加要求不存在或已生效');
+      const queued = queue[index];
+      if (queued.kind === 'steer') return;
+      const followup = { ...queued, kind: 'steer' as const };
+      queue[index] = followup;
+      persist(task);
+      try { worker.postMessage({ type: 'steer', runId: run.id, followup }); }
+      catch (error) {
+        queue[index] = queued;
+        persist(task);
+        throw error;
+      }
     } finally { releaseTasks(); }
   });
   register('task:followup-cancel', (raw: unknown) => {
