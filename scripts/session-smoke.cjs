@@ -123,7 +123,7 @@ ipcMain.handle('task:archive',(event,input)=>{sender(event);const task=state.tas
 const js=async code=>{try{return await win.webContents.executeJavaScript(code);}catch(error){console.error('Failed UI expression:',code);throw error;}};
 async function waitFor(condition){await js(`(async()=>{for(let i=0;i<400;i++){if(${condition})return;await new Promise(r=>setTimeout(r,25));}throw Error('界面条件未满足：'+${JSON.stringify(condition)});})()`);}
 const input=text=>js(`window.smokeInput(${JSON.stringify(text)})`);
-const key=name=>js(`document.querySelector('.mention-editor').dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(name)},bubbles:true}))`);
+const key=(name,options={})=>js(`document.querySelector('.mention-editor').dispatchEvent(new KeyboardEvent('keydown',${JSON.stringify({key:name,bubbles:true,...options})}))`);
 const anchorOffset=()=>js(`(()=>{const pane=document.querySelector('.conversation'),node=pane.querySelector('[data-event-id="event-20"]');return node.getBoundingClientRect().top-pane.getBoundingClientRect().top;})()`);
 async function revealEvent(id){
   await js(`(()=>{const pane=document.querySelector('.conversation');pane.scrollTop=0;pane.dispatchEvent(new Event('scroll'));})()`);
@@ -279,7 +279,7 @@ app.whenReady().then(async()=>{
   await js("document.querySelector('[aria-label=追加到队列]').click()");
   await waitFor("window.smokePrompt==='' && document.querySelector('.followup-prompt')?.textContent==='补充要求一'");
   await input('补充要求二');
-  await js("document.querySelector('.mention-editor').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',metaKey:true,bubbles:true}))");
+  await key('Enter');
   await waitFor("document.querySelectorAll('.followup-list li').length===2");
   assert.ok(await js("document.querySelector('.followup-list').getBoundingClientRect().top < document.querySelector('.composer').getBoundingClientRect().top"));
   await js("document.querySelectorAll('.followup-list [aria-label=删除追加要求]')[1].click()");
@@ -318,8 +318,18 @@ app.whenReady().then(async()=>{
   await js("document.querySelector('.new-task').click()");await waitFor("window.smokePrompt===''");
   await waitFor("document.querySelector('[aria-label=切换思考]')?.getAttribute('aria-pressed')==='true'");
   await js("document.querySelector('[aria-label=切换思考]').click()");
-  await input('新任务草稿');await js("document.querySelector('button[aria-label=\"发送任务\"]').click()");
-  await waitFor("document.querySelector('[role=alert]')?.textContent.includes('模拟提交失败')");assert.equal(await js("window.smokePrompt"),'新任务草稿');
+  assert.match(await js("document.querySelector('.composer .shortcut').textContent"),/⌘ ↵ 换行/);
+  const beforeKeyboardSubmit=submittedInputs.length;
+  await input('新任务草稿');
+  await key('Enter',{metaKey:true});
+  await waitFor(`window.smokePrompt===${JSON.stringify('新任务草稿\n')}`);
+  await key('Enter',{isComposing:true});
+  await key('Enter',{repeat:true});
+  await key('Enter');
+  await waitFor("document.querySelector('[role=alert]')?.textContent.includes('模拟提交失败')");
+  assert.equal(await js("window.smokePrompt"),'新任务草稿\n');
+  assert.equal(submittedInputs.length,beforeKeyboardSubmit+1);
+  assert.equal(submittedInputs.at(-1).prompt,'新任务草稿\n');
   assert.equal(submittedInputs.at(-1).thinking,'off');
   failSubmit=false;await js("document.querySelector('button[aria-label=\"发送任务\"]').click()");await waitFor("window.smokePrompt===''");
   await js("document.querySelector('.new-task').click()");assert.equal(await js("window.smokePrompt"),'');

@@ -92,15 +92,17 @@ export function MentionInput({api,project,value,references,onChange,onChoose,onP
       onPaste={e=>{e.preventDefault();pasteText(e.clipboardData.getData('text/plain'));}} onCopy={e=>copySelection(e)} onCut={e=>copySelection(e,true)} onDrop={e=>e.preventDefault()}
       onCompositionStart={()=>{composing.current=true;setMention(undefined);}} onCompositionEnd={e=>{composing.current=false;suppressed.current=false;changed(e.currentTarget);renderEditor(e.currentTarget,editorText(e.currentTarget),references,project);}}
       onKeyDown={e=>{
-        if(e.nativeEvent.isComposing || e.keyCode===229)return;
+        if(composing.current || e.nativeEvent.isComposing || e.keyCode===229)return;
         if(pending){e.preventDefault();return;}
+        if(e.key==='Enter' && (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)){
+          e.preventDefault();pasteText('\n');return;
+        }
         if(open && !e.ctrlKey && !e.metaKey){
           if(e.key==='Escape'){e.preventDefault();suppressed.current=true;setMention(undefined);return;}
           if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(paths.length)setActive(n=>(n+(e.key==='ArrowDown'?1:-1)+paths.length)%paths.length);return;}
           if(e.key==='Enter' || e.key==='Tab'){e.preventDefault();if(paths[active])void choose(paths[active]);return;}
         }
-        if(e.key==='Enter' && (e.metaKey||e.ctrlKey)){e.preventDefault();if(!pending)submit();}
-        else if(e.key==='Enter'){e.preventDefault();pasteText('\n');}
+        if(e.key==='Enter'){e.preventDefault();if(!e.repeat)submit();}
       }}/>
   </div>;
 }
