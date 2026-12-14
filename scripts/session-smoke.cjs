@@ -74,7 +74,7 @@ ipcMain.handle('task:summary',(event,id)=>{sender(event);return taskSummary(stat
 const taskPageRequests=[];
 ipcMain.handle('tasks:page',(event,input)=>{
   sender(event);taskPageRequests.push(input);
-  const all=state.tasks.filter(task=>!input.projectId || task.projectId===input.projectId);
+  const all=state.tasks.filter(task=>input.projectId===undefined || task.projectId===input.projectId);
   const counts=[all.filter(task=>!task.archivedAt).length,all.filter(task=>!!task.archivedAt).length];
   const matches=filterTasks(all,input.projectId,!!input.archived,input.query||'').sort((a,b)=>b.createdAt-a.createdAt || (a.id<b.id?1:a.id>b.id?-1:0));
   const remaining=matches.filter(task=>!input.cursor || task.createdAt<input.cursor.createdAt || (task.createdAt===input.cursor.createdAt && task.id<input.cursor.id));
@@ -89,7 +89,7 @@ ipcMain.handle('session:save',(event,view)=>{sender(event);viewSaves++;return se
 ipcMain.on('session:flush',(event,view)=>{try{sender(event);session.update(viewSchema.parse(view));session.flush();event.returnValue={ok:true};}catch(error){event.returnValue={ok:false,error:error.message};}});
 ipcMain.handle('task:submit',(event,input)=>{
   sender(event);submittedInputs.push(input);if(failSubmit)throw new Error('模拟提交失败');
-  const id=input.taskId||randomUUID();if(!input.taskId)state.tasks.unshift({...makeTask(id,input.projectId),title:'新任务'});
+  const id=input.taskId||randomUUID();if(!input.taskId)state.tasks.unshift({...makeTask(id,input.projectId),title:input.projectId?'新任务':input.prompt});
   revisions.set(id,(revisions.get(id)||0)+1);sequence++;catalogVersion++;
   win.webContents.send('app:update',{sequence,catalogVersion,tasks:[taskSummary(state.tasks.find(task=>task.id===id),revisions.get(id))]});return id;
 });
@@ -351,6 +351,18 @@ app.whenReady().then(async()=>{
   await waitFor("document.querySelector('[data-event-id=\"event-20\"]') && Math.abs(document.querySelector('[data-event-id=\"event-20\"]').getBoundingClientRect().top-document.querySelector('.conversation').getBoundingClientRect().top)<3");
   await js("document.querySelectorAll('.project-item')[1].click()");await waitFor("window.smokePrompt==='修改后的草稿 B'");
   await new Promise(r=>setTimeout(r,500));assert.equal(await js("!!document.querySelector('.reference-chips')"),false);
+  await js(`(()=>{const select=document.querySelector('[aria-label="切换任务项目"]');select.value='';select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await waitFor("document.querySelector('.breadcrumb')?.textContent.includes('无项目') && !document.querySelector('.inspector, .mode-controls')");
+  await input('@a');
+  assert.equal(await js("!!document.querySelector('.mention-menu')"),false);
+  await input('无项目聊天');
+  await key('Enter');
+  await waitFor("document.querySelector('.task-item.selected[title=无项目聊天]') && window.smokePrompt===''");
+  assert.equal(submittedInputs.at(-1).projectId,'');
+  await input('无项目草稿');
+  await new Promise(resolve=>{win.once('closed',resolve);win.close();});
+  await openWindow(url,'event-79');
+  await waitFor("document.querySelector('.task-item.selected[title=无项目聊天]') && window.smokePrompt==='无项目草稿'");
   await new Promise(resolve=>{win.once('closed',resolve);win.close();});
   const longId=randomUUID(), longTask=makeTask(longId,p);
   longTask.title='长历史任务';longTask.createdAt=3000;

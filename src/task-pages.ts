@@ -12,7 +12,6 @@ export function useTaskPages(api: Api, input: TaskQuery, version: string) {
   const [attempt, retry] = useState(0);
   useEffect(() => {
     const id = ++generation.current; busy.current = true; setState({ key, loading: true });
-    if (!input.projectId) { busy.current = false; setState({ key, page: { tasks: [], counts: [0, 0] }, loading: false }); return; }
     api.taskPage(input).then(page => { if (id === generation.current) setState({ key, page, loading: false }); }, error => {
       if (id === generation.current) setState({ key, loading: false, error: error.message });
     }).finally(() => { if (id === generation.current) busy.current = false; });

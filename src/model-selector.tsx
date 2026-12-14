@@ -6,8 +6,8 @@ import { findLocalModel, modelSelectionError } from '../shared/models';
 import './model-selector.css';
 
 export interface ModelValidation { service: string; model: string; error: string; thinking?: LocalModel['thinking']; maxContext?: number }
-export function ModelSelector({ api, value, defaultModel, service, disabled, onChange, onValidation, settings }: {
-  api: Pick<Api, 'models'>; value: string; defaultModel: string; service: string; disabled: boolean;
+export function ModelSelector({ api, value, defaultModel, service, disabled, requireTools = true, onChange, onValidation, settings }: {
+  api: Pick<Api, 'models'>; value: string; defaultModel: string; service: string; disabled: boolean; requireTools?: boolean;
   onChange: (model: string) => void; onValidation: (validation: ModelValidation) => void; settings: () => void;
 }) {
   const trigger = useRef<HTMLButtonElement>(null), menu = useRef<HTMLElement>(null), list = useRef<HTMLDivElement>(null);
@@ -18,10 +18,13 @@ export function ModelSelector({ api, value, defaultModel, service, disabled, onC
   const [position, setPosition] = useState({ left: 0, bottom: 0, width: 320, maxHeight: 300 });
   const models = catalog?.service === service ? catalog.models : undefined;
   const effective = value || defaultModel, current = models && findLocalModel(models, effective);
-  const problem = models ? modelSelectionError(models, effective) : '';
+  const problem = models ? modelSelectionError(models, effective, requireTools) : '';
   const name = current?.name || effective || '选择模型';
-  const options = [{ value: '', name: '使用默认模型', hint: defaultModel ? findLocalModel(models || [], defaultModel)?.name || defaultModel : '尚未设置默认模型', disabled: !!(models && modelSelectionError(models, defaultModel)) },
-    ...(models || []).map(model => ({ value: model.key, name: model.name, hint: [model.instances.length ? `已加载 · ${model.instances[0].contextLength}` : '未加载', model.toolUse === false ? '不支持工具调用' : !model.instances.length ? '发送时加载' : ''].filter(Boolean).join(' · '), disabled: model.toolUse === false }))];
+  const options = [{ value: '', name: '使用默认模型', hint: defaultModel ? findLocalModel(models || [], defaultModel)?.name || defaultModel : '尚未设置默认模型', disabled: !!(models && modelSelectionError(models, defaultModel, requireTools)) },
+    ...(models || []).map(model => {
+      const unavailable = requireTools && model.toolUse === false;
+      return { value: model.key, name: model.name, hint: [model.instances.length ? `已加载 · ${model.instances[0].contextLength}` : '未加载', unavailable ? '不支持工具调用' : !model.instances.length ? '发送时加载' : ''].filter(Boolean).join(' · '), disabled: unavailable };
+    })];
   const isSelected = (id: string) => id === value || (!!value && id !== '' && current?.key === id);
   const close = (restoreFocus = false) => {
     generation.current++; setOpen(false); setPending(false);

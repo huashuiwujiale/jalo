@@ -13,6 +13,7 @@ test('model selection recognizes loaded instances and unloaded models, rejects m
   assert.equal(findLocalModel(models,'a-instance')?.key,'a');
   for (const key of ['', 'a','a-instance','b']) assert.equal(modelSelectionError(models,key),'');
   assert.match(modelSelectionError(models,'c'),/工具调用/);
+  assert.equal(modelSelectionError(models,'c',false),'');
   assert.match(modelSelectionError(models,'removed'),/不可用/);
 });
 test('task submission accepts an optional model override but rejects invalid identifiers', () => {

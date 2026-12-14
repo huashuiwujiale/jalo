@@ -65,6 +65,7 @@
 .tool-card[open]>summary>svg:last-child { transform:rotate(180deg); }
 html, body, #root { width: 100%; height: 100%; overflow: hidden; }
 .app-shell { min-height: 0; grid-template-rows: minmax(0, 1fr); }
+.app-shell.no-project .workspace { grid-column: 2 / -1; }
 .workspace, .sidebar, .inspector { min-height: 0; overflow: hidden; }
 .conversation-pane { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 .conversation { height: 100%; overscroll-behavior: none; overflow-x: hidden; scroll-behavior: auto; }
