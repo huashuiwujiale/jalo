@@ -155,7 +155,7 @@ async function finish(error){
   if(error && win && !win.isDestroyed()){
     try{console.error('UI failure state',await js("JSON.stringify({top:document.querySelector('.conversation')?.scrollTop,height:document.querySelector('.conversation')?.scrollHeight,rows:Array.from(document.querySelectorAll('[data-event-id]')).map(n=>[n.dataset.eventId,n.getBoundingClientRect().top-document.querySelector('.conversation').getBoundingClientRect().top]),spacers:Array.from(document.querySelector('.virtual-timeline')?.children||[]).filter(n=>!n.dataset.rowId).map(n=>n.style.height)})"));console.error('Saved selection',session.read().state.selected,session.read().state.views[Object.keys(session.read().state.views).find(k=>k===`${p}:${t}`)]?.scroll);}catch{}}
   win?.destroy();session.flush();await server?.close();fs.rmSync(home,{recursive:true,force:true});
-  if(error)console.error(error);else console.log('Session UI smoke passed: panel layout, settings navigation, themes, Markdown, streaming, drafts, window restart, 10000-event anchor jump, bounded cache/DOM, resize, expanded cards, live follow, 2000-task navigation/search/rename/archive and provider logos/selection/save/locking plus thinking controls');
+  if(error)console.error(error);else console.log('Session UI smoke passed: panel layout, settings navigation, themes, chat sizes, syntax highlighting, copy and wrapping, Markdown, streaming, drafts, window restart, 10000-event anchor jump, bounded cache/DOM, resize, expanded cards, live follow, 2000-task navigation/search/rename/archive and provider logos/selection/save/locking plus thinking controls');
   app.exit(error?1:0);
 }
 app.on('window-all-closed',()=>{});
@@ -206,6 +206,10 @@ app.whenReady().then(async()=>{
   await selectTheme('#theme-menu', 'sand'); await expectTheme('sand');
   nativeTheme.themeSource = 'light';
   await selectTheme('#theme-menu', 'indigo'); await expectTheme('indigo');
+  const chooseSize = value => js(`document.querySelector('#theme-menu .chat-sizes input[value="${value}"]').click()`);
+  await chooseSize(16);
+  await waitFor("getComputedStyle(document.querySelector('.mention-editor')).fontSize==='16px'");
+  assert.equal(await js("getComputedStyle(document.querySelector('.message-text')).fontSize"),'16px');
   assert.equal(await js("getComputedStyle(document.documentElement).colorScheme"), 'dark');
   assert.equal(await js("window.themeTerminal===document.querySelector('.xterm') && window.themeTerminal.textContent.includes('theme-output')"),true);
   assert.notEqual(await js("getComputedStyle(document.querySelector('.pty-screen')).backgroundColor"),initialTerminalColor);
@@ -242,6 +246,7 @@ app.whenReady().then(async()=>{
   await revealEvent('event-47');
   const markdown="document.querySelector('[data-event-id=\"event-47\"]')";
   assert.equal(await js(`${markdown}.querySelector('h1').textContent`),'Markdown 验收');
+  await waitFor(`${markdown}.querySelector('pre .hljs-keyword')?.textContent==='const'`);
   assert.equal(await js(`${markdown}.querySelector('pre code').textContent`),markdownCode);
   assert.equal(await js(`${markdown}.querySelectorAll('table').length`),1);
   assert.equal(await js(`${markdown}.querySelectorAll('img').length`),0);
@@ -251,6 +256,18 @@ app.whenReady().then(async()=>{
   assert.ok(await js(`${markdown}.getBoundingClientRect().right <= document.querySelector('.timeline').getBoundingClientRect().right`));
   await js(`${markdown}.querySelector('button[aria-label=复制代码]').click()`);await waitFor(`${markdown}.textContent.includes('已复制')`);
   assert.deepEqual(copies,[markdownCode]);
+  const wrap = () => js(`${markdown}.querySelector('[aria-label=自动换行]').click()`);
+  await wrap();
+  await waitFor(`${markdown}.querySelector('pre').scrollWidth<=${markdown}.querySelector('pre').clientWidth`);
+  assert.equal(await js(`${markdown}.querySelector('pre code').textContent`),markdownCode);
+  await wrap();
+  await waitFor(`${markdown}.querySelector('pre').scrollWidth>${markdown}.querySelector('pre').clientWidth`);
+  await js(`${markdown}.querySelector('[aria-label=复制消息]').click()`);
+  await waitFor(`${markdown}.querySelector('.message-author').textContent.includes('已复制')`);
+  assert.equal(copies.at(-1),markdownText);
+  await js("document.querySelector('[data-event-id=event-46] [aria-label=复制消息]').click()");
+  await waitFor("document.querySelector('[data-event-id=event-46] .message-author').textContent.includes('已复制')");
+  assert.equal(copies.at(-1),'# 用户原文\n**保持原样**');
   failCopy=true;await js(`${markdown}.querySelector('button[aria-label=复制代码]').click()`);await waitFor(`${markdown}.querySelector('[role=alert]')?.textContent.includes('复制失败')`);
   failCopy=false;await js(`${markdown}.querySelector('button[aria-label=复制代码]').click()`);await waitFor(`!${markdown}.querySelector('[role=alert]')`);
   await js(`${markdown}.querySelector('a').click()`);await waitFor(`${markdown}.querySelector('a')!==null`);await new Promise(r=>setTimeout(r,40));
@@ -401,6 +418,7 @@ app.whenReady().then(async()=>{
   await input('关闭前最后草稿');await new Promise(resolve=>{win.once('closed',resolve);win.close();});
   await openWindow(url);await waitFor("window.smokePrompt==='关闭前最后草稿'");
   await expectTheme('indigo');
+  assert.equal(await js("getComputedStyle(document.querySelector('.mention-editor')).fontSize"),'16px');
   assert.equal(await js("document.querySelector('.sidebar').offsetWidth"),268);
   assert.equal(await js("document.querySelector('.inspector').offsetWidth"),346);
   assert.equal(await js("document.querySelector('#theme-menu input:checked').value"), 'indigo');
@@ -445,6 +463,11 @@ app.whenReady().then(async()=>{
   await revealEvent('long-1000');
   const beforeResize=await js("document.querySelector('[data-event-id=\"long-1000\"]').getBoundingClientRect().top-document.querySelector('.conversation').getBoundingClientRect().top");
   win.setSize(1180,940);
+  await waitFor("innerWidth===1180 && getComputedStyle(document.querySelector('.composer .shortcut')).display==='none'");
+  assert.ok(await js(`(()=>{
+    const toolbar=document.querySelector('.composer-toolbar'), send=toolbar.querySelector('.send');
+    return toolbar.scrollWidth<=toolbar.clientWidth && send.getBoundingClientRect().right<=toolbar.getBoundingClientRect().right;
+  })()`));
   await waitFor(`document.querySelector('[data-event-id="long-1000"]') && Math.abs(document.querySelector('[data-event-id="long-1000"]').getBoundingClientRect().top-document.querySelector('.conversation').getBoundingClientRect().top-(${beforeResize}))<=3`);
   fs.writeFileSync(path.join(os.tmpdir(),'jalo-history-ui.png'),(await win.webContents.capturePage()).toPNG());
   for(let i=0;i<8;i++){

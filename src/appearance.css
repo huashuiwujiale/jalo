@@ -65,3 +65,29 @@
   border-radius: 2px;
 }
 .theme-sample i:last-child { background: currentColor; width: 32%; height: 8px; margin: 6px 13%; border-radius: 3px; }
+
+.chat-size {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 18px;
+  font-size: 12px;
+  font-weight: 550;
+}
+.chat-size small { margin-left: 10px; font-weight: 400; color: var(--muted); }
+.chat-sizes { display: flex; gap: 3px; padding: 3px; border-radius: 9px; background: var(--sidebar); }
+.chat-sizes label {
+  position: relative;
+  width: 40px;
+  margin: 0;
+  padding: 6px 0;
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  cursor: pointer;
+}
+.chat-sizes label:hover { background: var(--hover); }
+.chat-sizes label:has(:checked) { background: var(--accent); color: var(--on-accent); }
+.chat-sizes label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.chat-sizes input { position: absolute; width: 1px; height: 1px; padding: 0; margin: 0; opacity: 0; }

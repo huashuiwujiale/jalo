@@ -3,12 +3,15 @@ import { ChevronDown, Code2, Terminal } from 'lucide-react';
 import type { Event } from '../shared/types';
 import { groupToolEvents, type ToolGroup } from './tool-events';
 import { ToolCard } from './tool-card';
+import { CopyButton } from './copy-button';
 import { Markdown } from './markdown';
 import { TimelineWindow } from './timeline-window';
 import { capturePosition, eventIds, restorePosition } from './session-scroll';
 import type { SessionView } from '../shared/session';
 const EventRow = React.memo(function EventRow({ event: e }: { event: Event }) {
-  return e.kind === 'message' ? <article data-event-id={e.id} className={`message ${e.role}`}><div className="message-author">{e.role === 'user' ? <span className="avatar user-avatar">你</span> : <span className="avatar assistant-avatar"><Code2 size={15}/></span>}<strong>{e.role === 'user' ? '你' : 'Jalo'}</strong></div><div className="message-text">{e.role === 'assistant' ? <Markdown text={e.text}/> : e.text}</div></article>
+  return e.kind === 'message' ? <article data-event-id={e.id} className={`message ${e.role}`}><div className="message-author">{e.role === 'user' ? <span className="avatar user-avatar">你</span> : <span className="avatar assistant-avatar"><Code2 size={15}/></span>}<strong>{e.role === 'user' ? '你' : 'Jalo'}</strong>
+    <CopyButton label="复制消息" text={e.text}/>
+  </div><div className="message-text">{e.role === 'assistant' ? <Markdown text={e.text}/> : e.text}</div></article>
     : e.kind === 'output' ? null : e.kind === 'notice' ? <div data-event-id={e.id} className="progress-line"><span/>{e.text}</div>
     : <details data-event-id={e.id} className={`tool-event ${e.kind}`}><summary><Terminal size={13}/><span>{e.text.split('\n')[0].slice(0, 150)}</span><ChevronDown size={13}/></summary><pre>{e.text}</pre></details>;
 });

@@ -4,12 +4,17 @@ import { themes, resolveTheme, themePreference, type ThemePreference } from './t
 import './appearance.css';
 
 const storageKey = 'jalo.theme';
+const sizeKey = 'jalo.chatSize';
+const sizes = [12, 14, 16, 18];
 const system = window.matchMedia('(prefers-color-scheme: dark)');
 const Appearance = createContext<{
   preference: ThemePreference;
   theme: ReturnType<typeof resolveTheme>;
   choose: (value: ThemePreference) => void;
   saveFailed: boolean;
+  chatSize: number;
+  changeSize: (size: number) => void;
+  sizeFailed: boolean;
 } | null>(null);
 
 export function AppearanceProvider({ children }: { children: React.ReactNode }) {
@@ -17,6 +22,13 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
     try { return themePreference(localStorage.getItem(storageKey)); } catch { return 'system'; }
   });
   const [saveFailed, setSaveFailed] = useState(false);
+  const [chatSize, setChatSize] = useState(() => {
+    try {
+      const size = Number(localStorage.getItem(sizeKey));
+      return sizes.includes(size) ? size : 14;
+    } catch { return 14; }
+  });
+  const [sizeFailed, setSizeFailed] = useState(false);
   const [darkMode, setDarkMode] = useState(system.matches);
   const theme = resolveTheme(preference, darkMode);
 
@@ -35,17 +47,41 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
     for (const [key, color] of Object.entries(theme.colors)) root.style.setProperty('--' + key, color);
   }, [theme]);
 
+  useLayoutEffect(() => {
+    document.documentElement.style.setProperty('--chat-size', chatSize + 'px');
+  }, [chatSize]);
+
+  function changeSize(size: number) {
+    setChatSize(size);
+    try { localStorage.setItem(sizeKey, String(size)); setSizeFailed(false); }
+    catch { setSizeFailed(true); }
+  }
+
   function choose(value: ThemePreference) {
     setPreference(value);
     try { localStorage.setItem(storageKey, value); setSaveFailed(false); }
     catch { setSaveFailed(true); }
   }
 
-  return <Appearance.Provider value={{ preference, theme, choose, saveFailed }}>{children}</Appearance.Provider>;
+  return <Appearance.Provider value={{ preference, theme, choose, saveFailed, chatSize, changeSize, sizeFailed }}>{children}</Appearance.Provider>;
 }
 
 export function useTheme() {
   return useContext(Appearance)!.theme;
+}
+
+function ChatSizePicker() {
+  const { chatSize, changeSize, sizeFailed } = useContext(Appearance)!;
+  const group = useId();
+  return <div className="chat-size">
+    <div>对话字号<small>{sizeFailed ? '无法保存，仅本次生效' : '正文、输入框和代码'}</small></div>
+    <div className="chat-sizes" role="radiogroup" aria-label="对话字号">
+      {sizes.map(size => <label key={size}>
+        <input type="radio" name={group} value={size} checked={chatSize === size} onChange={() => changeSize(size)}/>
+        {size}
+      </label>)}
+    </div>
+  </div>;
 }
 
 export function ThemePicker() {
@@ -66,6 +102,7 @@ export function ThemePicker() {
           <span className="theme-name">{option.name}{preference === option.id && <Check size={13} strokeWidth={3}/>}</span>
         </label>)}
     </div>
+    <ChatSizePicker/>
   </section>;
 }
 

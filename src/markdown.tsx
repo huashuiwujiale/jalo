@@ -1,30 +1,46 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Check, Copy } from 'lucide-react';
+import { WrapText } from 'lucide-react';
+import { CopyButton } from './copy-button';
 import { webLink } from '../shared/markdown';
 
 const plugins = [remarkGfm];
 const failure = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+// Load grammars only when needed. Defer repeated work while a fence is streaming.
+const HighlightedCode = React.memo(function HighlightedCode({ text, language }: { text: string; language: string }) {
+  const [result, setResult] = useState<{ text: string; language: string; nodes: React.ReactNode }>();
+  useEffect(() => {
+    let active = true;
+    const timer = setTimeout(() => {
+      import('./highlight').then(({ highlightCode }) => {
+        if (active) setResult({ text, language, nodes: highlightCode(text, language) });
+      }).catch(() => { /* Keep the plain code if the local chunk is unavailable. */ });
+    }, 120);
+    return () => { active = false; clearTimeout(timer); };
+  }, [text, language]);
+  return <code className={'language-' + language}>
+    {result?.text === text && result.language === language ? result.nodes : text}
+  </code>;
+});
 
 const CodeBlock: Components['pre'] = ({ node, children }) => {
   const code = node?.children.find(child => child.type === 'element' && child.tagName === 'code');
   const text = code?.type === 'element' ? code.children.filter(child => child.type === 'text').map(child => child.value).join('') : '';
   const classes = code?.type === 'element' ? code.properties.className : undefined;
   const language = (Array.isArray(classes) ? classes.join(' ') : String(classes || '')).match(/(?:^|\s)language-(\S+)/)?.[1];
-  const [result, setResult] = useState<{ text: string; status: 'pending' | 'copied' | 'error'; error?: string }>();
-  const current = result?.text === text ? result : undefined;
-  async function copy() {
-    setResult({ text, status: 'pending' });
-    try { await window.localCode.copyText(text); setResult({ text, status: 'copied' }); }
-    catch (error) { setResult({ text, status: 'error', error: failure(error) }); }
-  }
-  return <div className="markdown-code-block">
-    <div className="markdown-code-header"><span>{language || '代码'}</span><button type="button" disabled={current?.status === 'pending'} aria-label="复制代码" onClick={() => void copy()}>
-      {current?.status === 'copied' ? <Check size={13}/> : <Copy size={13}/>}{current?.status === 'copied' ? '已复制' : current?.status === 'pending' ? '复制中…' : '复制'}
-    </button></div>
-    <pre>{children}</pre>
-    {current?.status === 'error' && <p className="markdown-action-error" role="alert">复制失败：{current.error}</p>}
+  const [wrap, setWrap] = useState(false);
+  const highlight = language && text.length <= 16384 ? language : undefined;
+  return <div className="markdown-code-block" data-wrap={wrap}>
+    <div className="markdown-code-header">
+      <span>{language || '代码'}</span>
+      <button type="button" aria-label="自动换行" aria-pressed={wrap} title="自动换行" onClick={() => setWrap(!wrap)}>
+        <WrapText size={14}/>换行
+      </button>
+      <CopyButton label="复制代码" text={text}/>
+    </div>
+    <pre>{highlight ? <HighlightedCode language={highlight} text={text}/> : children}</pre>
   </div>;
 };
 
