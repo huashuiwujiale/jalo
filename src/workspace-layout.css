@@ -1,0 +1,45 @@
+.app-shell {
+  position: relative;
+  display: grid;
+  height: 100vh;
+  grid-template-columns: var(--left) minmax(0, 1fr) var(--right);
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
+}
+.sidebar { grid-area: 1 / 1; }
+.workspace { grid-area: 1 / 2; }
+.inspector { grid-area: 1 / 3; }
+.app-shell[data-left=false] .sidebar,
+.app-shell[data-right=false] .inspector { display: none; }
+/* Keep the native macOS traffic lights clear when the project panel is hidden. */
+.app-shell[data-left=false] .topbar { padding-left: 88px; }
+.topbar-tools { display: flex; align-items: center; gap: 5px; flex: none; }
+.topbar-tools > button:not(.theme-trigger), .panel-toggle {
+  padding: 7px;
+  border-radius: 7px;
+  color: var(--body);
+}
+.topbar-tools > button:hover, .panel-toggle:hover {
+  color: var(--accent);
+  background: var(--selected);
+}
+.divider {
+  position: absolute;
+  inset-block: 0;
+  width: 8px;
+  z-index: 3;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-app-region: no-drag;
+}
+.divider-left { left: calc(var(--left) - 4px); }
+.divider-right { right: calc(var(--right) - 4px); }
+.divider:is(:hover, :active, :focus-visible)::before {
+  content: '';
+  position: absolute;
+  inset: 0 3px;
+  background: var(--accent);
+}
+.divider:focus-visible { outline: none; background: var(--focus); }
+.app-shell:has(.divider:active) { user-select: none; cursor: col-resize; }

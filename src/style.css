@@ -9,7 +9,6 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 svg{flex-shrink:0}
 input,textarea,select{color:var(--text)}
 button,select{-webkit-app-region:no-drag}
-.app-shell{height:100vh;min-height:650px;display:grid;grid-template-columns:236px minmax(480px,1fr) 330px;overflow:hidden}
 .sidebar{background:var(--sidebar);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:0 16px}
 .traffic-space{height:43px;-webkit-app-region:drag}
 .brand{display:flex;align-items:center;gap:10px;font-weight:650;font-size:17px;padding:10px 9px 24px;letter-spacing:-.3px}
@@ -48,8 +47,8 @@ button,select{-webkit-app-region:no-drag}
 .workspace{display:flex;flex-direction:column;min-width:0;background:var(--canvas)}
 .topbar{height:62px;min-height:62px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 26px;gap:18px;-webkit-app-region:drag}
 .breadcrumb{display:flex;align-items:center;gap:10px;min-width:0;font-size:11px;color:var(--muted)}
-.breadcrumb span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:180px}
-.breadcrumb strong{font-weight:450;color:var(--body);white-space:nowrap}
+.breadcrumb span:not(.slash){white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:180px}
+.breadcrumb strong{overflow:hidden;text-overflow:ellipsis;font-weight:450;color:var(--body);white-space:nowrap}
 .slash{color:var(--muted)}
 .conversation{flex:1;overflow:auto;min-height:0}
 .welcome{max-width:660px;margin:0 auto;padding:clamp(36px,8vh,88px) 44px 36px}
@@ -150,14 +149,13 @@ pre{font-family:"SFMono-Regular",Consolas,monospace;tab-size:2}
 .toast{position:fixed;bottom:25px;left:50%;transform:translateX(-50%);background:var(--accent);color:var(--on-accent);padding:14px 17px;border-radius:9px;box-shadow:0 5px 30px var(--shadow);display:flex;align-items:center;gap:20px;z-index:100;max-width:680px;font-size:12px;line-height:1.6}
 .toast button{color:var(--on-accent);padding:3px}
 .modal-backdrop{position:fixed;inset:0;background:var(--backdrop);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;z-index:50;padding:30px}
-.settings-modal{width:680px;max-height:calc(100vh - 60px);background:var(--panel);border-radius:15px;box-shadow:0 20px 80px var(--shadow);display:flex;flex-direction:column;overflow:hidden}
-.settings-modal>header{display:flex;align-items:center;justify-content:space-between;padding:25px 28px;border-bottom:1px solid var(--line)}
+.settings-modal{width:min(820px,94vw);height:min(680px,calc(100vh - 60px));background:var(--panel);border-radius:15px;box-shadow:0 20px 80px var(--shadow);display:flex;flex-direction:column;overflow:hidden}
+.settings-modal>header{display:flex;align-items:center;justify-content:space-between;padding:16px 24px;border-bottom:1px solid var(--line)}
 .settings-modal>header>div{display:flex;align-items:center;gap:13px}
-.settings-icon{width:42px;height:42px;background:var(--selected);display:flex;align-items:center;justify-content:center;border-radius:11px;color:var(--accent)}
-.settings-modal h2{font-size:17px;font-weight:550;margin:0 0 6px}
-.settings-modal header p{font-size:11px;color:var(--muted);margin:0}
+.settings-icon{width:36px;height:36px;background:var(--selected);display:flex;align-items:center;justify-content:center;border-radius:11px;color:var(--accent)}
+.settings-modal h2{font-size:16px;font-weight:550;margin:0}
 .settings-modal header>button{color:var(--muted)}
-.settings-body{padding:0 28px 22px;overflow:auto}
+.settings-body{padding:0 26px 24px;overflow:auto;overscroll-behavior:contain}
 .settings-section-heading{display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:550;margin:25px 0 15px}
 .settings-section-heading small{font-weight:400;font-size:11px;color:var(--muted);display:flex;align-items:center;gap:6px}
 .settings-section-heading small.connected{color:var(--success)}
@@ -191,7 +189,6 @@ input:disabled,select:disabled{background:var(--sidebar)}
 @keyframes blink{50%{opacity:0}
 }
 @media(max-width:1200px){
-.app-shell{grid-template-columns:210px minmax(450px,1fr) 290px}
 .sidebar{padding:0 12px}
 .welcome{padding:65px 34px 25px}
 .welcome h1{font-size:29px}
@@ -212,7 +209,6 @@ input:disabled,select:disabled{background:var(--sidebar)}
 
 /* Keep long task records inside their own panel, never in an oversized grid row. */
 .session-loading { padding: 80px 30px; color: var(--muted); display: flex; align-items: center; justify-content: center; gap: 15px; }
-.model-evaluation { margin-top: 20px; padding-top: 2px; border-top: 1px solid var(--line); }
 .evaluation-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
 .evaluation-actions small { font-size: 10px; color: var(--muted); }
 .evaluation-report { border: 1px solid var(--line); border-radius: 8px; padding: 13px; margin-bottom: 10px; font-size: 11px; }
@@ -224,7 +220,6 @@ input:disabled,select:disabled{background:var(--sidebar)}
 .evaluation-case.failed summary span:last-child { color: var(--danger); }
 .evaluation-check { padding: 5px 3px; color: var(--body); }
 .evaluation-report .maintenance-error { color: var(--danger); }
-.app-maintenance { border-top: 1px solid var(--line); margin-top: 22px; }
 .app-info { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 9px 12px; font-size: 11px; line-height: 1.7; }
 .app-info dt { color: var(--muted); }
 .app-info dd { margin: 0; overflow-wrap: anywhere; user-select: text; }
@@ -274,8 +269,6 @@ input:disabled,select:disabled{background:var(--sidebar)}
 .tool-card-body p { font-size:11px; }
 .tool-card[open]>summary>svg:last-child { transform:rotate(180deg); }
 html, body, #root { width: 100%; height: 100%; overflow: hidden; }
-.app-shell { min-height: 0; grid-template-rows: minmax(0, 1fr); }
-.app-shell.no-project .workspace { grid-column: 2 / -1; }
 .workspace, .sidebar, .inspector { min-height: 0; overflow: hidden; }
 .conversation-pane { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 .conversation { height: 100%; overscroll-behavior: none; overflow-x: hidden; scroll-behavior: auto; }

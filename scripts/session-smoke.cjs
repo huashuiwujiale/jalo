@@ -155,7 +155,7 @@ async function finish(error){
   if(error && win && !win.isDestroyed()){
     try{console.error('UI failure state',await js("JSON.stringify({top:document.querySelector('.conversation')?.scrollTop,height:document.querySelector('.conversation')?.scrollHeight,rows:Array.from(document.querySelectorAll('[data-event-id]')).map(n=>[n.dataset.eventId,n.getBoundingClientRect().top-document.querySelector('.conversation').getBoundingClientRect().top]),spacers:Array.from(document.querySelector('.virtual-timeline')?.children||[]).filter(n=>!n.dataset.rowId).map(n=>n.style.height)})"));console.error('Saved selection',session.read().state.selected,session.read().state.views[Object.keys(session.read().state.views).find(k=>k===`${p}:${t}`)]?.scroll);}catch{}}
   win?.destroy();session.flush();await server?.close();fs.rmSync(home,{recursive:true,force:true});
-  if(error)console.error(error);else console.log('Session UI smoke passed: themes, Markdown, streaming, drafts, window restart, 10000-event anchor jump, bounded cache/DOM, resize, expanded cards, live follow, 2000-task navigation/search/rename/archive and provider logos/selection/save/locking plus thinking controls');
+  if(error)console.error(error);else console.log('Session UI smoke passed: panel layout, settings navigation, themes, Markdown, streaming, drafts, window restart, 10000-event anchor jump, bounded cache/DOM, resize, expanded cards, live follow, 2000-task navigation/search/rename/archive and provider logos/selection/save/locking plus thinking controls');
   app.exit(error?1:0);
 }
 app.on('window-all-closed',()=>{});
@@ -164,12 +164,40 @@ app.whenReady().then(async()=>{
   server=await createServer({root:project,cacheDir:path.join(home,'vite-cache'),server:{host:'127.0.0.1',port:0}});await server.listen();
   const url=`http://127.0.0.1:${server.httpServer.address().port}`;await openWindow(url);
   await waitFor("window.smokePrompt==='草稿 A'");
+  const toggle = side => js(`document.querySelector('[aria-controls="${side}"]').click()`);
+  const settingsPage = async id => {
+    await js(`document.querySelector('.settings-nav [data-page="${id}"]').click()`);
+    await waitFor(`document.querySelector('.settings-nav [aria-current]').dataset.page==='${id}'`);
+  };
+  const drag = async (side, distance) => {
+    const x = await js(`Math.round(document.querySelector('.divider-${side}').getBoundingClientRect().left+4)`);
+    const mouse = (type, x, modifiers=[]) => win.webContents.sendInputEvent({type,x,y:260,button:'left',clickCount:1,modifiers});
+    mouse('mouseMove', x); mouse('mouseDown', x, ['leftbuttondown']);
+    mouse('mouseMove', x+distance, ['leftbuttondown']);
+    await waitFor(`document.querySelector('.divider-${side}').getBoundingClientRect().left===${x+distance-4}`);
+    mouse('mouseUp', x+distance);
+  };
+  await drag('left', 32);
+  await waitFor("document.querySelector('.sidebar').offsetWidth===268");
+  await js("document.querySelector('.divider-right').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}))");
+  await waitFor("document.querySelector('.inspector').offsetWidth===346");
+  await js("document.querySelector('.divider-right').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))");
+  await waitFor("document.querySelector('.inspector').offsetWidth===330");
+  await drag('right', -16);
+  await toggle('projects-panel');
+  await waitFor("!document.querySelector('.sidebar').offsetWidth && document.querySelector('.topbar-tools [aria-label=新建任务]')");
+  await toggle('projects-panel');
+  await waitFor("document.querySelector('.sidebar').offsetWidth===268");
   const expectTheme = id => waitFor(`document.documentElement.dataset.theme === "${id}"`);
   const selectTheme = (container, id) => js(`document.querySelector('${container} .theme-choice input[value="${id}"]').click()`);
   nativeTheme.themeSource = 'light'; await expectTheme('pine');
   await js("document.querySelector('.inspector-tabs button:last-child').click()");
   await waitFor("document.querySelector('.xterm-rows')?.textContent.includes('theme-output')");
   await js("void (window.themeTerminal=document.querySelector('.xterm'))");
+  await toggle('task-panel');
+  await waitFor("!document.querySelector('.inspector').offsetWidth");
+  await toggle('task-panel');
+  await waitFor("document.querySelector('.inspector').offsetWidth===346");
   const initialTerminalColor = await js("getComputedStyle(document.querySelector('.pty-screen')).backgroundColor");
   await js("document.querySelector('.theme-trigger').click()");
   await waitFor("document.querySelector('#theme-menu:popover-open')");
@@ -373,6 +401,8 @@ app.whenReady().then(async()=>{
   await input('关闭前最后草稿');await new Promise(resolve=>{win.once('closed',resolve);win.close();});
   await openWindow(url);await waitFor("window.smokePrompt==='关闭前最后草稿'");
   await expectTheme('indigo');
+  assert.equal(await js("document.querySelector('.sidebar').offsetWidth"),268);
+  assert.equal(await js("document.querySelector('.inspector').offsetWidth"),346);
   assert.equal(await js("document.querySelector('#theme-menu input:checked').value"), 'indigo');
   assert.match(await js("document.querySelector('.reference-chips').textContent"),/index.vue · 整个文件/);
   await input('@index');await waitFor("document.querySelectorAll('.mention-menu [role=option]').length===2");
@@ -381,7 +411,7 @@ app.whenReady().then(async()=>{
   await js("document.querySelectorAll('.project-item')[1].click()");await waitFor("window.smokePrompt==='修改后的草稿 B'");
   await new Promise(r=>setTimeout(r,500));assert.equal(await js("!!document.querySelector('.reference-chips')"),false);
   await js(`(()=>{const select=document.querySelector('[aria-label="切换任务项目"]');select.value='';select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-  await waitFor("document.querySelector('.breadcrumb')?.textContent.includes('无项目') && !document.querySelector('.inspector, .mode-controls')");
+  await waitFor("document.querySelector('.breadcrumb')?.textContent.includes('无项目') && !document.querySelector('.inspector, .mode-controls, .divider-right, [aria-controls=task-panel]')");
   await input('@a');
   assert.equal(await js("!!document.querySelector('.mention-menu')"),false);
   await input('无项目聊天');
@@ -457,12 +487,31 @@ app.whenReady().then(async()=>{
   await js("document.querySelector('button[aria-label=\"恢复任务：列表任务 1999 已重命名\"]').click()");await waitFor("!document.querySelector('.task-item')");
   await js("document.querySelectorAll('.history-tabs button')[0].click()");await waitFor("document.querySelector('.task-item')?.title==='列表任务 1999 已重命名'");
   await js("document.querySelector('.sidebar-bottom button').click()");
+  await waitFor("document.querySelector('.settings-nav')");
+  await settingsPage('appearance');
+  await js("document.querySelector('.reset-panels').click()");
+  await waitFor("document.querySelector('.sidebar').offsetWidth===210 && document.querySelector('.inspector').offsetWidth===290");
+  if(process.env.JALO_LAYOUT_SCREENSHOT){
+    await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+    fs.writeFileSync(process.env.JALO_LAYOUT_SCREENSHOT,(await win.webContents.capturePage()).toPNG());
+  }
+  assert.equal(await js("document.querySelector('.settings-modal > footer button').textContent"),'完成');
+  await settingsPage('parameters');
   await waitFor("document.querySelector('[aria-label=\"思考模式\"]')");
   await js(`(()=>{const select=document.querySelector('[aria-label="思考模式"]');select.value='off';select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await settingsPage('evaluation');
+  assert.ok(await js("document.querySelector('.model-evaluation').offsetWidth>0"));
+  await settingsPage('maintenance');
+  assert.ok(await js("document.querySelector('.app-maintenance').offsetWidth>0"));
+  await settingsPage('appearance');
+  assert.match(await js("document.querySelector('.settings-modal > footer').textContent"), /有未保存的模型配置/);
+  await settingsPage('parameters');
   await js("document.querySelector('.settings-modal footer .primary').click()");
   await waitFor("!document.querySelector('.settings-modal')");
   assert.equal(state.settings.lmStudioReasoning,'off');
   await js("document.querySelector('.sidebar-bottom button').click()");
+  await waitFor("document.querySelector('.settings-nav')");
+  await settingsPage('parameters');
   await waitFor("document.querySelector('[aria-label=\"思考模式\"]')?.value==='off'");
   await js("document.querySelector('[aria-label=\"关闭设置\"]').click()");
   thinkingSupported=false;
@@ -508,8 +557,10 @@ app.whenReady().then(async()=>{
   await js("document.querySelector('.provider-select-trigger').click()");await waitFor("!!document.querySelector('.provider-menu')");
   longTask.status='running';fixtureUpdate(longTask);
   await waitFor("document.querySelector('.provider-select-trigger').disabled && !document.querySelector('.provider-menu')");
+  await settingsPage('appearance');
   await selectTheme('.settings-modal', 'system'); await expectTheme('pine');
   assert.equal(await js("document.querySelector('#theme-menu input:checked').value"), 'system');
+  await settingsPage('models');
   longTask.status='completed';fixtureUpdate(longTask);
   await waitFor("!document.querySelector('.provider-select-trigger').disabled");
   for(const name of ['Ollama','LM Studio']){

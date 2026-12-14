@@ -18,7 +18,7 @@ export function PtyTerminal({ api, taskId, runId, commandId, running }: { api: A
     const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(host.current!);
     let disposed = false, cursor = 0, timer: ReturnType<typeof setTimeout>;
     const target = { taskId, runId, commandId };
-    const resize = () => { if (disposed) return; fit.fit(); if (live.current) void api.commandResize({ ...target, cols: Math.max(2, Math.min(500, terminal.cols)), rows: Math.max(2, Math.min(500, terminal.rows)) }).catch(() => {}); };
+    const resize = () => { if (disposed || !host.current?.clientWidth) return; fit.fit(); if (live.current) void api.commandResize({ ...target, cols: Math.max(2, Math.min(500, terminal.cols)), rows: Math.max(2, Math.min(500, terminal.rows)) }).catch(() => {}); };
     const observer = new ResizeObserver(resize); observer.observe(host.current!); resize();
     const poll = async () => {
       try {

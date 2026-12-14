@@ -1,0 +1,45 @@
+.settings-content {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: 166px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.settings-nav {
+  background: var(--sidebar);
+  padding: 16px 10px;
+  border-right: 1px solid var(--line);
+  overflow: auto;
+}
+.settings-nav button {
+  justify-content: flex-start;
+  width: 100%;
+  padding: 11px 12px;
+  margin-bottom: 4px;
+  border-radius: 8px;
+  color: var(--body);
+  font-size: 12px;
+  gap: 10px;
+}
+.settings-nav button:hover { background: var(--hover); }
+.settings-nav button[aria-current] { background: var(--selected); color: var(--accent); font-weight: 600; }
+.settings-nav .green-dot { margin-left: auto; }
+.layout-options {
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  margin-bottom: 12px;
+}
+.layout-options label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  margin: 0;
+  padding: 14px;
+  color: var(--body);
+  font-size: 12px;
+}
+.layout-options label + label { border-top: 1px solid var(--line); }
+.layout-options input { width: 16px; height: 16px; margin: 0; cursor: pointer; }
+.reset-panels { margin-top: 16px; }
