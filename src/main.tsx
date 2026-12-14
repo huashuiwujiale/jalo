@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ArrowUp, ArrowRight, ChevronDown, ChevronRight, Code2, CornerDownRight, Cpu, FileCode2, Folder, FolderPlus, GitBranch, LoaderCircle, MessageSquare, Plus, Settings2, ShieldCheck, Square, Terminal, Trash2, X } from 'lucide-react';
+import { ArrowUp, ArrowRight, ChevronDown, ChevronRight, Code2, CornerDownRight, Cpu, FileCode2, Folder, FolderPlus, GitBranch, LoaderCircle, MessageSquare, Palette, PanelLeft, Plus, Search, Settings2, ShieldCheck, Square, Terminal, Trash2, X } from 'lucide-react';
 import { FilePicker, RunPanel, RunResult, modeLabels } from './reliability';
 import type { Mode, FileReference, Api, Snapshot, TaskSummary, Project, GitReview } from '../shared/types';
 import { busyStatuses, defaults } from '../shared/types';
@@ -22,6 +22,8 @@ import { referenceName } from './mentions';
 import { TaskHistory, RemoveProjectDialog } from './task-history';
 import { ApprovalCard } from './approval-card';
 import { SettingsDialog, type SettingsPage } from './settings-dialog';
+import { QuickPalette, type QuickItem } from './quick-palette';
+import { shortcut, type Scope } from './quick-search';
 import { PanelToggle, usePanels, WorkspaceLayout } from './workspace-layout';
 import { emptySession, emptyView, rememberView, restoreView, viewKey, type SessionView } from '../shared/session';
 import { capturePosition, restorePosition, rememberExpanded } from './session-scroll';
@@ -47,6 +49,7 @@ function App() {
   const [gitReview, setGitReview] = useState<GitReview>();
   const [changeSource, setChangeSource] = useState<'run' | 'git'>('run');
   const [runId, setRunId] = useState('');
+  const [searchScope, setSearchScope] = useState<Scope>();
   const [settingsOpen, setSettingsOpen] = useState<SettingsPage>();
   const [continuationOpen, setContinuationOpen] = useState(false);
   const [removingProject, setRemovingProject] = useState<Project>();
@@ -257,21 +260,59 @@ function App() {
   };
   const chooseTask = (t: TaskSummary) => { if(sending || t.id===taskId)return; const next = { ...state, tasks: [t, ...state.tasks.filter(old => old.id !== t.id)] }; setState(next); openView(restoreView(sessions.current,next,{projectId:t.projectId,taskId:t.id})); };
   const newTask = () => { if(sending || !taskId)return;openView(restoreView(sessions.current,state,{projectId,taskId:''})); };
-  const newTaskRef = useRef(newTask);
-  newTaskRef.current = newTask;
-  const modalOpenRef = useRef(false);
-  modalOpenRef.current = !!(picker || continuationOpen || settingsOpen || removingProject);
-  // 绑定 ⌘N 全局新建任务快捷键（有模态弹窗打开时忽略）。
+  const waitingElsewhere = state.tasks.find(t => t.status === 'waiting' && t.id !== taskId &&
+    (!t.projectId || state.projects.some(p => p.id === t.projectId)));
+  const canPickFile = !!project && !sending && !referencePending && !isBusy && !composerLocked && references.length < 8;
+  const toggleSidebar = () => savePanels({ ...panels, hideLeft: !panels.hideLeft });
+  const showPanel = (next: 'changes' | 'terminal') => {
+    if (panels.hideRight) savePanels({ ...panels, hideRight: false });
+    setTab(next);
+  };
+  const openSearch = (scope: Scope) => {
+    if (!sending && !referencePending) setSearchScope(scope);
+  };
+  const shortcuts = {
+    palette: () => openSearch('all'), files: () => openSearch('files'), new: newTask,
+    sidebar: toggleSidebar, models: () => setSettingsOpen('models'),
+  };
+  const handlers = useRef(shortcuts);
+  handlers.current = shortcuts;
   useEffect(() => {
+    if (!sessionReady) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'n' && !modalOpenRef.current) {
-        event.preventDefault();
-        newTaskRef.current();
-      }
+      const action = shortcut(event);
+      if (!action || document.querySelector('dialog[open], [aria-modal=true], .composer-model-menu, :popover-open')) return;
+      event.preventDefault();
+      handlers.current[action]();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [sessionReady]);
+  function quickActions(): QuickItem[] {
+    const items: QuickItem[] = [
+      { id: 'new', name: '新建任务', keywords: 'new chat', icon: Plus, keys: '⌘N', run: newTask },
+      { id: 'models', name: '模型与设置', keywords: 'model settings', icon: Settings2, keys: '⌘,', run: shortcuts.models },
+      { id: 'appearance', name: '外观与布局', keywords: 'theme font 主题 字号', icon: Palette, run: () => setSettingsOpen('appearance') },
+      { id: 'sidebar', name: panels.hideLeft ? '展开项目侧栏' : '收起项目侧栏', keywords: 'sidebar', icon: PanelLeft, keys: '⌘B', run: toggleSidebar },
+      { id: 'add-project', name: '添加项目', keywords: 'open folder', icon: FolderPlus, run: addProject },
+    ];
+    if (project) {
+      items.push(
+        { id: 'changes', name: '查看文件修改', keywords: 'diff changes 差异', icon: GitBranch, run: () => { setChangeSource('run'); showPanel('changes'); } },
+        { id: 'git', name: '查看 Git 工作区', keywords: 'git diff', icon: GitBranch, run: () => { setChangeSource('git'); showPanel('changes'); } },
+        { id: 'terminal', name: '查看终端输出', keywords: 'terminal', icon: Terminal, run: () => showPanel('terminal') },
+      );
+      if (canPickFile) items.push({ id: 'files', name: '查找项目文件', keywords: 'files 引用', icon: FileCode2, keys: '⌘P', run: shortcuts.files });
+      if (!isBusy && !composerLocked && !sending) {
+        for (const target of ['plan', 'review', 'execute'] as const) {
+          if (target === mode) continue;
+          items.push({ id: target, name: '切换到' + modeLabels[target] + '模式', keywords: target, hint: '/' + target,
+            icon: target === 'review' ? Search : Code2, run: () => { setMode(target); setGitReview(undefined); } });
+        }
+      }
+    }
+    return items;
+  }
   if(!sessionReady)return <div className="session-loading" role="status">{error || '正在恢复本地会话…'}{error && <button onClick={()=>window.location.reload()}>重试</button>}</div>;
   return <WorkspaceLayout project={!!project} panels={panels} save={savePanels}>
     <aside className="sidebar" id="projects-panel">
@@ -285,7 +326,7 @@ function App() {
     <main className="workspace">
       <header className="topbar">
         <div className="breadcrumb">
-          <PanelToggle side="left" hidden={!!panels.hideLeft} toggle={() => savePanels({ ...panels, hideLeft: !panels.hideLeft })}/>
+          <PanelToggle side="left" hidden={!!panels.hideLeft} toggle={toggleSidebar}/>
           <Folder size={15}/><span>{project?.name || '无项目'}</span><span className="slash">/</span><strong>{task ? '任务详情' : '新建任务'}</strong>
         </div>
         <div className="topbar-tools">
@@ -293,6 +334,12 @@ function App() {
             <button aria-label="新建任务" title="新建任务 (⌘N)" disabled={sending} onClick={newTask}><Plus size={17}/></button>
             <button aria-label="模型与设置" title="模型与设置" onClick={() => setSettingsOpen('models')}><Settings2 size={17}/></button>
           </>}
+          {waitingElsewhere && <button className="waiting-task" title={`查看待确认任务 · ${waitingElsewhere.title}`}
+            aria-label={`查看待确认任务：${waitingElsewhere.title}`} disabled={sending || referencePending}
+            onClick={() => chooseTask(waitingElsewhere)}><ShieldCheck size={15}/>待确认</button>}
+          <button className="quick-trigger" aria-label="快速查找" title="快速查找 (⌘K)" disabled={sending || referencePending} onClick={shortcuts.palette}>
+            <Search size={16}/><kbd>⌘K</kbd>
+          </button>
           <ThemeMenu/>
           {project && <PanelToggle side="right" hidden={!!panels.hideRight} toggle={() => savePanels({ ...panels, hideRight: !panels.hideRight })}/>}
         </div>
@@ -311,7 +358,7 @@ function App() {
           <TimelineRows events={history.events} busy={isBusy} runId={task.currentRunId} waiting={task.status === 'waiting'} viewport={conversation} position={pendingPosition.current} expanded={expanded} following={isFollowing} corrected={handleCorrected}/>
           {history.hasLater && <div className="history-pagination"><button className="outline" disabled={history.loading} onClick={() => { pauseFollowing(); void history.loadLater(); }}>加载较新记录</button><button className="outline" disabled={history.loading} onClick={() => void returnToLatest()}>回到最新</button></div>}
           {!history.hasLater && task.currentRunId && <StreamingReply key={`${task.id}:${task.currentRunId}`} api={api} taskId={task.id} runId={task.currentRunId} initial={task.stream} onContent={handleStreamContent}/>}
-          {project ? <RecoveryPanel task={task} disabled={sending || composerLocked || isBusy} resume={() => setContinuationOpen(true)} inspect={() => { if (panels.hideRight) savePanels({ ...panels, hideRight: false }); setTab('changes'); setRunId(task.currentRunId || ''); }} settings={() => setSettingsOpen('models')}/> : task.error && <div className="task-error" role="alert">{task.error}</div>}
+          {project ? <RecoveryPanel task={task} disabled={sending || composerLocked || isBusy} resume={() => setContinuationOpen(true)} inspect={() => { showPanel('changes'); setRunId(task.currentRunId || ''); }} settings={() => setSettingsOpen('models')}/> : task.error && <div className="task-error" role="alert">{task.error}</div>}
           {task.legacy && <p className="inspector-note">历史数据，缺少轮次核验。</p>}
           {run && !busyStatuses.includes(run.status) && <><RunResult run={run}/><PlanActions key={run.id} run={run} load={() => api.planText(task.id, run.id)} disabled={sending || projectBusy || detail.loading || !!task.archivedAt} execute={() => void submit(run.id)}/></>}
 
@@ -330,7 +377,7 @@ function App() {
             <select id="composer-mode" aria-label="任务模式" title="任务模式" value={mode} disabled={sending || composerLocked || isBusy} onChange={e => { setMode(e.target.value as Mode); setGitReview(undefined); }}>
               {Object.entries(modeLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
-            <button disabled={!project || sending || referencePending || isBusy || composerLocked || references.length >= 8} onClick={() => setPicker({})}><FileCode2 size={14}/>引用文件</button>
+            <button disabled={!canPickFile} onClick={() => setPicker({})}><FileCode2 size={14}/>引用文件</button>
             <small>{mode === 'execute' ? '项目内自动写入，支持安全回退' : mode === 'plan' ? '只读分析，确认计划后执行' : reviewTarget ? `只读审查 Git 差异：${reviewTarget.path}` : '只审查右侧选定轮次，禁止自动修复'}</small>
             {reviewTarget && <button onClick={() => { setGitReview(undefined); setMode('execute'); }} disabled={sending || isBusy}>取消 Git 审查</button>}
           </div>
@@ -365,6 +412,9 @@ function App() {
     {error && <div className="toast" role="alert"><span>{error}</span><button aria-label="关闭提示" onClick={() => setError('')}><X size={16}/></button></div>}
     {picker && project && <FilePicker key={project.id} project={project} initialPath={picker.path} initialLine={picker.line} initialReference={references.find(r=>r.projectId===project.id && r.path===picker.path)} close={() => setPicker(undefined)} choose={ref => { setReferences(old => [...old.filter(r => !(r.projectId === ref.projectId && r.path === ref.path)), ref].slice(0, 8)); setPicker(undefined); }}/>}
     {continuationOpen && task && <ContinuationDialog key={task.id} api={api} taskId={task.id} extraGoal={prompt} model={effectiveModel} thinking={requestThinking} close={() => setContinuationOpen(false)} resumed={() => { setContinuationOpen(false); setPrompt(''); setReferences([]); setGitReview(undefined); setRunId(''); setMode(task.mode || 'execute'); }}/>}
+    {searchScope && <QuickPalette key={searchScope} api={api} state={state} initial={searchScope} projectId={projectId}
+      canPickFile={canPickFile} actions={quickActions()} chooseTask={chooseTask} chooseProject={chooseProject}
+      preview={path => setPicker({ path })} close={() => setSearchScope(undefined)}/>}
     {settingsOpen && <SettingsDialog api={api} state={state} initialPage={settingsOpen} panels={panels} savePanels={savePanels} close={() => setSettingsOpen(undefined)} fail={fail}/>}
     {removingProject && <RemoveProjectDialog project={removingProject} close={() => setRemovingProject(undefined)} fail={fail} removed={() => {
       if (removingProject.id === projectId) { const remaining={...state,projects:state.projects.filter(p=>p.id!==projectId)};openView(restoreView(sessions.current,remaining,{projectId:'',taskId:''})); }

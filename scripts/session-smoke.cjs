@@ -78,7 +78,7 @@ ipcMain.handle('tasks:page',(event,input)=>{
   sender(event);taskPageRequests.push(input);
   const all=state.tasks.filter(task=>input.projectId===undefined || task.projectId===input.projectId);
   const counts=[all.filter(task=>!task.archivedAt).length,all.filter(task=>!!task.archivedAt).length];
-  const matches=filterTasks(all,input.projectId,!!input.archived,input.query||'').sort((a,b)=>b.createdAt-a.createdAt || (a.id<b.id?1:a.id>b.id?-1:0));
+  const matches=all.filter(task=>filterTasks([task],task.projectId,!!input.archived,input.query||'').length).sort((a,b)=>b.createdAt-a.createdAt || (a.id<b.id?1:a.id>b.id?-1:0));
   const remaining=matches.filter(task=>!input.cursor || task.createdAt<input.cursor.createdAt || (task.createdAt===input.cursor.createdAt && task.id<input.cursor.id));
   const limit=input.limit||100,tasks=remaining.slice(0,limit),last=tasks.at(-1);
   return {tasks:tasks.map(task=>taskSummary(task,revisions.get(task.id)||0)),counts,next:remaining.length>limit?{createdAt:last.createdAt,id:last.id}:undefined};
@@ -155,7 +155,7 @@ async function finish(error){
   if(error && win && !win.isDestroyed()){
     try{console.error('UI failure state',await js("JSON.stringify({top:document.querySelector('.conversation')?.scrollTop,height:document.querySelector('.conversation')?.scrollHeight,rows:Array.from(document.querySelectorAll('[data-event-id]')).map(n=>[n.dataset.eventId,n.getBoundingClientRect().top-document.querySelector('.conversation').getBoundingClientRect().top]),spacers:Array.from(document.querySelector('.virtual-timeline')?.children||[]).filter(n=>!n.dataset.rowId).map(n=>n.style.height)})"));console.error('Saved selection',session.read().state.selected,session.read().state.views[Object.keys(session.read().state.views).find(k=>k===`${p}:${t}`)]?.scroll);}catch{}}
   win?.destroy();session.flush();await server?.close();fs.rmSync(home,{recursive:true,force:true});
-  if(error)console.error(error);else console.log('Session UI smoke passed: panel layout, settings navigation, themes, chat sizes, syntax highlighting, copy and wrapping, Markdown, streaming, drafts, window restart, 10000-event anchor jump, bounded cache/DOM, resize, expanded cards, live follow, 2000-task navigation/search/rename/archive and provider logos/selection/save/locking plus thinking controls');
+  if(error)console.error(error);else console.log('Session UI smoke passed: quick search, panel layout, settings navigation, themes, chat sizes, syntax highlighting, copy and wrapping, Markdown, streaming, drafts, window restart, 10000-event anchor jump, bounded cache/DOM, resize, expanded cards, live follow, 2000-task navigation/search/rename/archive and provider logos/selection/save/locking plus thinking controls');
   app.exit(error?1:0);
 }
 app.on('window-all-closed',()=>{});
@@ -164,6 +164,61 @@ app.whenReady().then(async()=>{
   server=await createServer({root:project,cacheDir:path.join(home,'vite-cache'),server:{host:'127.0.0.1',port:0}});await server.listen();
   const url=`http://127.0.0.1:${server.httpServer.address().port}`;await openWindow(url);
   await waitFor("window.smokePrompt==='草稿 A'");
+  const openQuick = async () => {
+    await key('k',{metaKey:true});
+    await waitFor("document.querySelector('.quick-palette[open] input')===document.activeElement");
+  };
+  const searchQuick = text => js(`(()=>{const field=document.querySelector('.quick-palette input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,${JSON.stringify(text)});field.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  const quickKey = name => js(`document.querySelector('.quick-palette input').dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(name)},bubbles:true}))`);
+  const quickOption = "document.querySelector('#quick-options [aria-selected=true]')";
+  const beforeSearch=submittedInputs.length;
+  await key('p',{metaKey:true});
+  await waitFor("document.querySelector('.quick-palette nav [aria-pressed=true]')?.textContent==='文件'");
+  await js("document.querySelector('[aria-label=关闭快速查找]').click()");
+  await waitFor("!document.querySelector('.quick-palette')");
+  await openQuick();
+  if(process.env.JALO_QUICK_SCREENSHOT){
+    await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+    fs.writeFileSync(process.env.JALO_QUICK_SCREENSHOT,(await win.webContents.capturePage()).toPNG());
+  }
+  await quickKey('ArrowDown');
+  assert.equal(await js(`${quickOption}.id`),'quick-item-1');
+  await searchQuick('/plan');
+  await waitFor(`${quickOption}?.textContent.includes('计划模式')`);
+  await quickKey('Enter');
+  await waitFor("!document.querySelector('.quick-palette') && document.querySelector('#composer-mode').value==='plan'");
+  await openQuick();await searchQuick('/execute');await quickKey('Enter');
+  await waitFor("document.querySelector('#composer-mode').value==='execute'");
+  await openQuick();await searchQuick('@first/index.vue');
+  await waitFor(`${quickOption}?.textContent.includes('src/first/index.vue')`);
+  await quickKey('Enter');
+  await waitFor("document.querySelector('.file-preview strong')?.textContent==='src/first/index.vue'");
+  await key('k',{metaKey:true});
+  assert.equal(await js("!!document.querySelector('.quick-palette')"),false);
+  await js("document.querySelector('.reference-modal header button').click()");
+  await waitFor("!document.querySelector('.reference-modal')");
+  await openQuick();await searchQuick('任务 B');
+  await waitFor(`${quickOption}?.textContent.includes('任务 B')`);
+  await quickKey('Enter');await waitFor("window.smokePrompt==='草稿 B'");
+  await openQuick();await searchQuick('任务 A');
+  await waitFor(`${quickOption}?.textContent.includes('任务 A')`);
+  await quickKey('Enter');await waitFor("window.smokePrompt==='草稿 A'");
+  await waitFor("document.querySelector('.mention-editor').getAttribute('aria-disabled')==='false'");
+  await js("document.querySelector('.mention-editor').focus({preventScroll:true})");
+  await openQuick();
+  win.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});win.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'});
+  await waitFor("!document.querySelector('.quick-palette') && document.activeElement===document.querySelector('.mention-editor')");
+  const otherTask=state.tasks.find(task=>task.id===u);
+  otherTask.status='waiting';fixtureUpdate(otherTask);
+  await waitFor("document.querySelector('.waiting-task')?.title.includes('任务 B')");
+  await js("document.querySelector('.waiting-task').click()");
+  await waitFor("window.smokePrompt==='草稿 B' && !document.querySelector('.waiting-task')");
+  assert.equal(otherTask.status,'waiting');
+  otherTask.status='completed';fixtureUpdate(otherTask);
+  await openQuick();await searchQuick('任务 A');
+  await waitFor(`${quickOption}?.textContent.includes('任务 A')`);
+  await quickKey('Enter');await waitFor("window.smokePrompt==='草稿 A'");
+  assert.equal(submittedInputs.length,beforeSearch);
   const toggle = side => js(`document.querySelector('[aria-controls="${side}"]').click()`);
   const settingsPage = async id => {
     await js(`document.querySelector('.settings-nav [data-page="${id}"]').click()`);
