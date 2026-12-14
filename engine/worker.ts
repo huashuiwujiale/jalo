@@ -49,7 +49,7 @@ port.on('message', async ({ data }: any) => {
   }
   if (data.type !== 'start' || started) return;
   started = true;
-  const { input, root, backupDir, commandDirectory } = data as { input: WorkerInput; root: string; backupDir: string; commandDirectory?: string };
+  const { input, root, backupDir, commandDirectory } = data as { input: WorkerInput; root?: string; backupDir: string; commandDirectory?: string };
   runId = input?.run?.id;
   for (const followup of input.followups || []) steering.add(followup);
   const settings: Settings = { ...data.settings };
@@ -58,15 +58,19 @@ port.on('message', async ({ data }: any) => {
     if (!run?.id) throw new Error('缺少本轮执行记录，禁止执行');
     messages = new MessagePatchSender(input.messages);
     emit({ type: 'progress', progress: { phase: 'preparing', since: Date.now() } });
-    await captureReferences({ id: input.projectId, name: '', path: root }, run.references);
-    if (run.gitReview) await gitPatch(root, run.gitReview.path, run.gitReview.version);
-    if (run.continuationFiles) await validateContinuationFiles(root, run.continuationFiles);
+    const projectRoot = input.projectId ? root : undefined;
+    if (input.projectId && !projectRoot) throw new Error('项目目录不存在');
+    if (projectRoot) {
+      await captureReferences({ id: input.projectId, name: '', path: projectRoot }, run.references);
+      if (run.gitReview) await gitPatch(projectRoot, run.gitReview.path, run.gitReview.version);
+      if (run.continuationFiles) await validateContinuationFiles(projectRoot, run.continuationFiles);
+    }
     const provider = createProvider(settings);
     emit({ type: 'progress', progress: { phase: 'connecting', since: Date.now() } });
     const model = provider.findModel ? await provider.findModel(input.model, controller.signal)
       : findLocalModel(await provider.list(controller.signal), input.model);
     if (!model) throw new Error('选择的模型不存在，请刷新模型列表');
-    if (model.toolUse === false) throw new Error('模型服务标记此模型不支持工具调用，请选择其他模型');
+    if (projectRoot && model.toolUse === false) throw new Error('模型服务标记此模型不支持工具调用，请选择其他模型');
     if (settings.thinking && settings.thinking !== 'auto' && !model.thinking) throw new Error('当前模型未报告支持切换思考，请刷新模型列表或使用默认思考模式');
     const configuredContext = settings.contextLength;
     const targetContext = Math.min(configuredContext, model.maxContext);
@@ -89,7 +93,7 @@ port.on('message', async ({ data }: any) => {
       settings.model = await provider.load(model.key, targetContext, controller.signal);
     }
     const hasHistoricalAttachments = input.messages.some(message => message.attachment && message.attachment.runId !== run.id);
-    const registry = new ToolRegistry({
+    const registry = projectRoot ? new ToolRegistry({
       managedCommand: approval => controller.signal.aborted
         ? Promise.reject(new Error('任务已停止'))
         : new Promise((resolve, reject) => { pendingReplies.set(approval.id, { resolve, reject }); emit({ type: 'managed-command', approval }); }),
@@ -103,11 +107,11 @@ port.on('message', async ({ data }: any) => {
           pendingReplies.set(id, { resolve, reject });
           emit({ type: 'attachment-request', id, ...input });
         }) : undefined,
-      root, backupDir, commandDirectory, signal: controller.signal, timeout: settings.commandTimeout, emit, approve, changes: input.changes, mode: run.mode, runId, reviewChanges: input.reviewChanges,
+      root: projectRoot, backupDir, commandDirectory, signal: controller.signal, timeout: settings.commandTimeout, emit, approve, changes: input.changes, mode: run.mode, runId, reviewChanges: input.reviewChanges,
       checkpoint: change => controller.signal.aborted
         ? Promise.reject(new Error('任务已停止'))
         : new Promise<void>((resolve, reject) => { checkpoints.set(change.id, { resolve, reject }); emit({ type: 'checkpoint', checkpoint: change }); }),
-    });
+    }) : undefined;
     await new TaskRunner(provider, registry, settings, emit, controller.signal, () => steering.take()).run({ messages: input.messages });
   } catch (error) {
     emit({ type: 'done', status: controller.signal.aborted ? 'cancelled' : 'failed', error: controller.signal.aborted ? undefined : (error as Error).message });

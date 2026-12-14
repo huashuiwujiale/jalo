@@ -16,16 +16,23 @@ test('worker resolves the chosen model at send time, loads only when needed and 
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'jalo-model-worker-'));
   const Module = require('node:module'), originalLoad = Module._load, originalPort = (process as any).parentPort;
   try {
-    for (const scenario of ['loaded', 'unloaded', 'removed', 'incompatible', 'small-context', 'large-context', 'configured-context', 'model-context'] as const) {
+    for (const scenario of ['loaded', 'unloaded', 'removed', 'incompatible', 'small-context', 'large-context', 'configured-context', 'model-context', 'chat', 'chat-tool'] as const) {
       const port = new EventEmitter() as any, loads: Array<{ key: string; contextLength: number }> = [], unloads: string[] = [], notices: string[] = [], generated: string[] = [];
+      const chat = scenario === 'chat' || scenario === 'chat-tool';
       let result: any;
       class Provider {
         constructor(private settings: Settings) {}
-        async list() { return scenario === 'removed' ? [] : [{ key:'chosen', toolUse:scenario !== 'incompatible', maxContext:scenario === 'model-context' ? 4096 : scenario === 'large-context' ? 65536 : 16384, instances:scenario === 'unloaded' ? [] : [{id:'chosen-instance',contextLength:scenario === 'small-context' ? 4096 : scenario === 'large-context' ? 32768 : 16384}] }]; }
+        async list() { return scenario === 'removed' ? [] : [{ key:'chosen', toolUse:!chat && scenario !== 'incompatible', maxContext:scenario === 'model-context' ? 4096 : scenario === 'large-context' ? 65536 : 16384, instances:scenario === 'unloaded' ? [] : [{id:'chosen-instance',contextLength:scenario === 'small-context' ? 4096 : scenario === 'large-context' ? 32768 : 16384}] }]; }
         async load(key: string, contextLength: number) { loads.push({ key, contextLength }); return 'chosen-instance'; }
         async unload(id: string) { unloads.push(id); }
         async generate(_messages: Message[], _tools: unknown, _signal: AbortSignal, _delta: unknown, forceTool?: string) {
           generated.push(this.settings.model);
+          if (chat) {
+            assert.equal(forceTool, undefined);
+            assert.deepEqual(_tools, []);
+            assert.match(_messages[0].content!, /无项目对话/);
+            if (scenario === 'chat-tool') return { message:{role:'assistant',content:null,tool_calls:[call('edit','write_file',{path:'a.txt',content:'unsafe'})]}, finishReason:'tool_calls' };
+          }
           return forceTool ? { message:{role:'assistant',content:null,tool_calls:[call('probe','capability_check',{ok:true})]}, finishReason:'tool_calls' }
             : { message:{role:'assistant',content:'保留历史，按新模型给出计划。'}, finishReason:'stop' };
         }
@@ -41,7 +48,7 @@ test('worker resolves the chosen model at send time, loads only when needed and 
       delete require.cache[require.resolve('../engine/worker.ts')]; require('../engine/worker.ts');
       const timer=setTimeout(()=>resolveDone(),5000);
       try {
-        port.emit('message',{data:{type:'start',root:home,backupDir:path.join(home,'backups'),settings:{...defaults,model:'chosen',contextLength:scenario === 'configured-context' ? 4096 : defaults.contextLength},input:{projectId:'p',model:'chosen',messages:[{role:'user',content:'继续上一轮对话'}],changes:[],run:{id:'r',mode:'plan',references:[]}}}});
+        port.emit('message',{data:{type:'start',root:chat ? undefined : home,backupDir:path.join(home,'backups'),settings:{...defaults,model:'chosen',contextLength:scenario === 'configured-context' ? 4096 : defaults.contextLength},input:{projectId:chat ? '' : 'p',model:'chosen',messages:[{role:'user',content:'继续上一轮对话'}],changes:[],run:{id:'r',mode:chat ? 'execute' : 'plan',references:[]}}}});
         await done; assert.ok(result,`worker timed out: ${scenario}`);
         const expectsReload = scenario === 'small-context' || scenario === 'large-context';
         assert.deepEqual(unloads, expectsReload ? ['chosen-instance'] : []);
@@ -50,7 +57,12 @@ test('worker resolves the chosen model at send time, loads only when needed and 
           const expectedOld = scenario === 'small-context' ? '4096' : '32768';
           assert.ok(notices.some(n => n.includes(expectedOld) && n.includes('16384')), notices.join(';'));
         }
-        if(scenario === 'removed' || scenario === 'incompatible' || scenario === 'configured-context' || scenario === 'model-context') {
+        if (chat) {
+          assert.deepEqual(generated, ['chosen-instance']);
+          assert.equal(result.status, scenario === 'chat' ? 'completed' : 'failed');
+          if (scenario === 'chat-tool') assert.match(result.error, /无项目对话不支持工具调用/);
+          assert.deepEqual(await fs.readdir(home), []);
+        } else if(scenario === 'removed' || scenario === 'incompatible' || scenario === 'configured-context' || scenario === 'model-context') {
           assert.equal(result.status,'failed'); assert.deepEqual(generated,[]);
           if (scenario === 'configured-context') {
             assert.match(result.error, /Jalo 设置 4096/); assert.match(result.error, /提高上下文长度/); assert.doesNotMatch(result.error, /卸载/);

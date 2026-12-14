@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { EngineEvent, Message, Settings, Task, Progress, Followup, Mode } from '../shared/types';
 import type { Completion, ModelProvider, ToolDefinition } from './provider';
-import { definitions, EditMatchError, ToolRegistry } from './tools';
+import { EditMatchError, type ToolRegistry } from './tools';
 import { compactContext, contextUsage, ContextBudgetError } from './context';
 import { modelMessages } from '../shared/context';
 import { unsupportedCompletion } from './completion';
@@ -19,15 +19,18 @@ edit_file 的 oldText 是精确原文，不是正则表达式，不得添加正�
 仅使用文件工具进行代码修改，以确保修改记录可追踪。不要用终端命令修改源文件。
 show_changes 的差异范围以当前模式和捕获目标为准，不能据此推断其他 Git 改动。`;
 const probe: ToolDefinition = { type: 'function', function: { name: 'capability_check', description: '验证工具调用结构，必须传入 ok=true，不执行系统操作。', parameters: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false } } };
+const chatPrompt = '你是 Jalo，本轮为无项目对话。根据对话中提供的信息回答、解释或给出代码示例。当前没有文件、Git 或终端工具，请勿声称已访问本机或执行操作。';
 export const runnerPrompt = (mode: Mode) => systemPrompt + '\n' + (mode === 'plan' ? '当前为计划模式，只能读取、搜索和查看差异。输出目标文件、实施步骤、验收条件，等待用户按计划执行。不能声称已修改。' : mode === 'review' ? '当前为审查模式，只审查本轮提供的实际差异，给出有文件和行号依据的问题。禁止自动修复或运行命令。' : '当前为执行模式。修改后要重新读取核验，语法通过不等于业务验收完成。');
 class RunLimitError extends Error { constructor(public reason: 'steps' | 'output', message: string) { super(message); } }
 export class TaskRunner {
-  constructor(private provider: ModelProvider, private tools: ToolRegistry, private settings: Settings, private emit: (event: EngineEvent) => void, private signal: AbortSignal, private takeFollowups: () => Followup[] = () => []) {}
+  constructor(private provider: ModelProvider, private tools: ToolRegistry | undefined, private settings: Settings, private emit: (event: EngineEvent) => void, private signal: AbortSignal, private takeFollowups: () => Followup[] = () => []) {}
   private notice(text: string) { this.emit({ type: 'event', event: { id: randomUUID(), at: Date.now(), kind: 'notice', text } }); }
   private progress(phase: Progress['phase'], step?: number, tool?: string) { this.emit({ type: 'progress', progress: { phase, since: Date.now(), step, maxSteps: this.settings.maxSteps, tool } }); }
   async run(task: Pick<Task, 'messages'>, checkCapability = true) {
     let messages: Message[] = [];
-    const definitions = this.tools.toolDefinitions();
+    const tools = this.tools;
+    const definitions = tools?.toolDefinitions() || [];
+    const evidence = () => tools?.evidence() ?? { successfulTools: [], changedFiles: [] };
     const applyFollowups = (values: Followup[]) => {
       if (!values.length) return false;
       messages.push(...values.map(value => ({ role: 'user' as const, content: value.prompt })));
@@ -47,7 +50,7 @@ export class TaskRunner {
         if (context.compacted) {
           compactions++;
           messages = extra ? context.messages.slice(0, -1) : context.messages;
-          this.notice('已压缩较早执行记录：完整保留用户要求，分别记录工具结果、失败原因和待办线索；编辑前需重新读取。');
+          this.notice(tools ? '已压缩较早执行记录：完整保留用户要求，分别记录工具结果、失败原因和待办线索；编辑前需重新读取。' : '已压缩较早对话，保留用户要求。');
           this.emit({ type: 'messages', messages });
         }
         this.emit({ type: 'context', usage: { ...context.usage, compactions } });
@@ -58,13 +61,16 @@ export class TaskRunner {
     };
     try {
       this.progress('preparing');
-      await this.tools.init();
-      const instructions = await this.tools.projectInstructions();
-      messages = [{ role: 'system', content: runnerPrompt(this.tools.mode()) + '\n\n' + instructions }, ...task.messages.filter(m => m.role !== 'system')];
+      let instructions = chatPrompt;
+      if (tools) {
+        await tools.init();
+        instructions = runnerPrompt(tools.mode()) + '\n\n' + await tools.projectInstructions();
+      }
+      messages = [{ role: 'system', content: instructions }, ...task.messages.filter(m => m.role !== 'system')];
       this.emit({ type: 'messages', messages });
       this.signal.throwIfAborted();
       prepareContext();
-      if (checkCapability) {
+      if (tools && checkCapability) {
         this.progress('probing');
         this.notice('正在验证模型的结构化工具调用能力…');
         const response = await this.provider.generate([{ role: 'user', content: '调用 capability_check 工具，参数为 {"ok":true}。不要输出其他内容。' }], [probe], this.signal, () => {}, 'capability_check');
@@ -78,7 +84,7 @@ export class TaskRunner {
         this.progress('preparing', step + 1);
         this.signal.throwIfAborted();
         if (step > 0) prepareContext(retryPrompt ? { role: 'user', content: retryPrompt } : undefined);
-        this.notice(`执行步骤 ${step + 1} / ${this.settings.maxSteps}`);
+        if (tools) this.notice(`执行步骤 ${step + 1} / ${this.settings.maxSteps}`);
         let completion: Completion;
         let emptyRetries = 0;
         for (;;) {
@@ -90,6 +96,7 @@ export class TaskRunner {
           const requestMessages = retryPrompt ? [...messages, { role: 'user' as const, content: retryPrompt }] : messages;
           completion = await this.provider.generate(requestMessages, definitions, this.signal, text => { activity(); this.emit({ type: 'delta', text }); }, undefined, activity);
           this.signal.throwIfAborted();
+          if (!tools && (completion.message.tool_calls?.length || completion.finishReason === 'tool_calls')) throw new Error('无项目对话不支持工具调用，请选择项目或改用文字请求。');
           if (completion.finishReason === 'length') throw new RunLimitError('output', '模型输出达到上限，本轮工具未执行。请增大最大输出或缩小任务后继续。');
           if (!['stop', 'tool_calls'].includes(completion.finishReason)) throw new Error(`模型未正常完成本轮响应：${completion.finishReason}`);
           if (completion.message.tool_calls?.length || completion.message.content?.trim()) { retryPrompt = undefined; break; }
@@ -105,15 +112,14 @@ export class TaskRunner {
         }
         const assistant = modelMessages([completion.message])[0];
         const calls = assistant.tool_calls || [], steering = this.takeFollowups();
-        if (!calls.length && !steering.length) {
-          const evidence = this.tools.evidence();
-          const unsupported = unsupportedCompletion(assistant.content || '', evidence, this.tools.mode());
+        if (tools && !calls.length && !steering.length) {
+          const unsupported = unsupportedCompletion(assistant.content || '', evidence(), tools.mode());
           if (unsupported) {
             // 不把伪造的源码或执行结果写入模型历史；可见提示用于替代前端临时流式文本。
             this.emit({ type: 'event', event: { id: randomUUID(), at: Date.now(), kind: 'message', role: 'assistant', text: `执行核验未通过：${unsupported}正文中的工具描述没有被执行。` } });
             if (evidenceRetries++ >= 1) throw new Error(`未完成实际执行：${unsupported}纠正一次后仍缺少执行依据，不能标记为修改成功。请检查右侧实际差异。`);
             this.notice('正在纠正一次：要求返回真实工具调用，或如实说明未修改原因。');
-            const guidance = this.tools.mode() === 'execute'
+            const guidance = tools.mode() === 'execute'
               ? '若用户要求实际操作，请使用结构化工具调用；若只是解释，请明确说明未执行。不得在正文中模拟工具及结果。'
               : '当前为只读模式，禁止修改文件或伪造工具执行结果，请仅基于实际读取与差异如实回复。';
             retryPrompt = `执行核验：${unsupported}上一条普通回复已被丢弃，不可作为文件内容或执行证据。${guidance}`;
@@ -125,11 +131,12 @@ export class TaskRunner {
         // Persist only complete assistant/tool groups, avoiding replay of unfinished calls after restart.
         if (!calls.length) {
           if (applyFollowups(steering)) continue;
-          const evidence = this.tools.evidence();
-          if (evidence.changedFiles.length) this.notice(`本轮文件工具实际修改 ${evidence.changedFiles.length} 个文件：${evidence.changedFiles.join('、')}。请检查差异确认结果。`);
+          const result = evidence();
+          if (result.changedFiles.length) this.notice(`本轮文件工具实际修改 ${result.changedFiles.length} 个文件：${result.changedFiles.join('、')}。请检查差异确认结果。`);
           this.emit({ type: 'messages', messages });
-          this.emit({ type: 'done', status: 'completed', stopReason: 'completed', evidence, result: assistant.content || '' }); return;
+          this.emit({ type: 'done', status: 'completed', stopReason: 'completed', evidence: result, result: assistant.content || '' }); return;
         }
+        if (!tools) throw new Error('无项目对话不支持工具调用');
         let haltReason: string | undefined;
         for (const call of calls) {
           this.signal.throwIfAborted();
@@ -145,10 +152,10 @@ export class TaskRunner {
           let result: string;
           try {
             const args = JSON.parse(call.function.arguments);
-            result = await this.tools.execute(call.function.name, args);
+            result = await tools.execute(call.function.name, args);
             if (['edit_file', 'write_file', 'replace_lines', 'edit_vue_element'].includes(call.function.name) && result.startsWith('已修改 ')) {
               // Only an actual successful edit resets failures; rereads or unrelated tools do not.
-              const full = await this.tools.resolve(args.path);
+              const full = await tools.resolve(args.path);
               editFailures.delete(full);
             }
           }
@@ -156,7 +163,7 @@ export class TaskRunner {
             if (this.signal.aborted) throw error;
             result = `工具未成功：${error instanceof Error ? error.message : String(error)}`;
             if (error instanceof EditMatchError) {
-              const file = await this.tools.resolve(error.file);
+              const file = await tools.resolve(error.file);
               const attempts = (editFailures.get(file) || 0) + 1;
               editFailures.set(file, attempts);
               result += `\n该文件已连续编辑失败 ${attempts}/3 次；${attempts >= 3 ? "已达到上限，本轮停止。" : "请重新读取后修正原文，或改用 replace_lines 按行编辑。"}`;
@@ -175,7 +182,7 @@ export class TaskRunner {
       throw new RunLimitError('steps', '已达到执行步骤上限。请检查当前结果，再补充指令继续任务。');
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.emit({ type: 'done', status: this.signal.aborted ? 'cancelled' : 'failed', error: this.signal.aborted ? undefined : message, stopReason: this.signal.aborted ? 'cancelled' : error instanceof ContextBudgetError ? 'context' : error instanceof RunLimitError ? error.reason : 'error', evidence: this.tools.evidence() });
+      this.emit({ type: 'done', status: this.signal.aborted ? 'cancelled' : 'failed', error: this.signal.aborted ? undefined : message, stopReason: this.signal.aborted ? 'cancelled' : error instanceof ContextBudgetError ? 'context' : error instanceof RunLimitError ? error.reason : 'error', evidence: evidence() });
     }
   }
 }

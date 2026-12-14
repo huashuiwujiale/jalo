@@ -97,7 +97,7 @@ export class OllamaProvider extends HttpModelProvider implements ModelProvider {
     }));
     const response = await this.request('/api/chat', {
       model: this.settings.model, messages: history,
-      tools: forceTool ? tools.filter(t => t.function.name === forceTool) : tools,
+      ...(tools.length || forceTool ? { tools: forceTool ? tools.filter(t => t.function.name === forceTool) : tools } : {}),
       stream: true, keep_alive: '5m',
       options: { num_ctx: this.settings.contextLength, num_predict: this.settings.maxTokens, temperature: this.settings.temperature },
     }, signal, 300000, true);

@@ -27,6 +27,7 @@ test('stream parser preserves fragmented UTF-8 text and tool arguments', async (
   const provider = new LMStudioProvider({ ...defaults, model: 'local' }, (async (_url, options) => { sent = JSON.parse(String(options?.body)); return fakeStream(stream); }) as typeof fetch);
   let text = ''; const result = await provider.generate([], [], new AbortController().signal, d => text += d);
   assert.equal(text, '你好'); assert.equal(result.message.tool_calls?.[0].function.arguments, '{"path":"a.ts"}'); assert.equal(sent.stream, true);
+  assert.equal('tools' in sent, false); assert.equal('tool_choice' in sent, false);
 });
 test('truncated streams cannot turn into executable tools', async () => {
   const p = new LMStudioProvider(defaults, (async () => fakeStream(frame({ tool_calls: [{ index: 0, id: 'x', function: { name: 'run_command', arguments: '{}' } }] }))) as typeof fetch);

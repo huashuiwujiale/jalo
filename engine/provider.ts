@@ -119,12 +119,11 @@ export class LMStudioProvider extends HttpModelProvider implements ModelProvider
   async generate(messages: Message[], tools: ToolDefinition[], signal: AbortSignal, delta: (text: string) => void, forceTool?: string, activity?: () => void): Promise<Completion> {
     const thinking = this.settings.thinking && this.settings.thinking !== 'auto' ? this.settings.thinking : this.settings.lmStudioReasoning;
     const response = await this.request('/v1/chat/completions', {
-      model: this.settings.model, messages: modelMessages(messages), tools, stream: true,
+      model: this.settings.model, messages: modelMessages(messages), stream: true,
       temperature: this.settings.temperature, max_tokens: this.settings.maxTokens,
       ...(thinking === 'off' ? { reasoning_effort: 'none' } : thinking === 'on' ? { reasoning_effort: 'low' } : {}),
       // LM Studio 接受字符串类型的 tool_choice；能力探测只暴露单个工具。
-      tool_choice: forceTool ? 'required' : 'auto',
-      parallel_tool_calls: false,
+      ...(tools.length || forceTool ? { tools, tool_choice: forceTool ? 'required' : 'auto', parallel_tool_calls: false } : {}),
     }, signal, 300000, true);
     let buffer = '', content = '', finishReason = '', doneMarker = false;
     let reasoningCharacters = 0;
