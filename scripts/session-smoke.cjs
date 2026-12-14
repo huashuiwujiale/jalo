@@ -1,5 +1,5 @@
 // Run with Electron; uses mock IPC, temporary data, and a Vite development server.
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, nativeTheme } = require('electron');
 app.disableHardwareAcceleration();
 const fs = require('node:fs');
 const path = require('node:path');
@@ -36,6 +36,7 @@ for(const folder of ['first','second']){const dir=path.join(state.projects[0].pa
 fs.writeFileSync(path.join(state.projects[0].path,'binary.dat'),Buffer.from([0,1]));
 state.tasks[0].events.splice(5,0,{id:'tool-a',at:5,kind:'tool',toolCallId:'c',toolPhase:'call',text:'read_file {"path":"a.txt"}'});
 state.tasks[0].runs=[{id:randomUUID(),taskId:t,mode:'plan',input:'样例',createdAt:1,status:'completed',planText:markdownText,references:[],changes:[],checks:[],contextUsage:{inputTokens:5000,toolTokens:1000,outputReserve:1024,safetyReserve:3277,contextLength:16384,beforeTokens:14000,compactions:2}}];
+state.tasks[0].runs[0].commands=[{id:randomUUID(),tty:true,status:'completed',exitCode:0,command:'fixture',cwd:'/',totalBytes:12}];
 state.tasks[0].currentRunId=state.tasks[0].runs[0].id;
 const a={...emptyView(p,t),prompt:'草稿 A',references:[{projectId:p,path:'a.txt',startLine:1,endLine:2,version:'a'.repeat(64)}],scroll:{top:0,follow:false,anchor:'event-20',offset:0,expanded:['tool-a']}};
 session.update({...emptyView(q,u),prompt:'草稿 B'});session.update(a);session.flush();
@@ -46,6 +47,7 @@ function sender(event){assert.equal(event.sender,win.webContents);assert.equal(e
 const fixture=id=>state.projects.find(p=>p.id===id);
 let delayReference=false, viewSaves=0;
 let failCopy=false, failLink=false;const copies=[],links=[];
+ipcMain.handle('command:output',event=>{sender(event);return {text:'theme-output',next:12,hasMore:false};});
 ipcMain.handle('app:copy-text',(event,text)=>{sender(event);if(failCopy)throw new Error('模拟复制失败');copies.push(text);});
 ipcMain.handle('app:open-link',(event,url)=>{sender(event);if(failLink)throw new Error('模拟打开失败');links.push(url);});
 ipcMain.handle('runs:plan',(event,input)=>{sender(event);return state.tasks.find(task=>task.id===input.taskId).runs.find(run=>run.id===input.runId).planText;});
@@ -153,7 +155,7 @@ async function finish(error){
   if(error && win && !win.isDestroyed()){
     try{console.error('UI failure state',await js("JSON.stringify({top:document.querySelector('.conversation')?.scrollTop,height:document.querySelector('.conversation')?.scrollHeight,rows:Array.from(document.querySelectorAll('[data-event-id]')).map(n=>[n.dataset.eventId,n.getBoundingClientRect().top-document.querySelector('.conversation').getBoundingClientRect().top]),spacers:Array.from(document.querySelector('.virtual-timeline')?.children||[]).filter(n=>!n.dataset.rowId).map(n=>n.style.height)})"));console.error('Saved selection',session.read().state.selected,session.read().state.views[Object.keys(session.read().state.views).find(k=>k===`${p}:${t}`)]?.scroll);}catch{}}
   win?.destroy();session.flush();await server?.close();fs.rmSync(home,{recursive:true,force:true});
-  if(error)console.error(error);else console.log('Session UI smoke passed: Markdown, streaming, drafts, window restart, 10000-event anchor jump, bounded cache/DOM, resize, expanded cards, live follow, 2000-task navigation/search/rename/archive and provider logos/selection/save/locking plus thinking controls');
+  if(error)console.error(error);else console.log('Session UI smoke passed: themes, Markdown, streaming, drafts, window restart, 10000-event anchor jump, bounded cache/DOM, resize, expanded cards, live follow, 2000-task navigation/search/rename/archive and provider logos/selection/save/locking plus thinking controls');
   app.exit(error?1:0);
 }
 app.on('window-all-closed',()=>{});
@@ -162,6 +164,31 @@ app.whenReady().then(async()=>{
   server=await createServer({root:project,cacheDir:path.join(home,'vite-cache'),server:{host:'127.0.0.1',port:0}});await server.listen();
   const url=`http://127.0.0.1:${server.httpServer.address().port}`;await openWindow(url);
   await waitFor("window.smokePrompt==='草稿 A'");
+  const expectTheme = id => waitFor(`document.documentElement.dataset.theme === "${id}"`);
+  const selectTheme = (container, id) => js(`document.querySelector('${container} .theme-choice input[value="${id}"]').click()`);
+  nativeTheme.themeSource = 'light'; await expectTheme('pine');
+  await js("document.querySelector('.inspector-tabs button:last-child').click()");
+  await waitFor("document.querySelector('.xterm-rows')?.textContent.includes('theme-output')");
+  await js("void (window.themeTerminal=document.querySelector('.xterm'))");
+  const initialTerminalColor = await js("getComputedStyle(document.querySelector('.pty-screen')).backgroundColor");
+  await js("document.querySelector('.theme-trigger').click()");
+  await waitFor("document.querySelector('#theme-menu:popover-open')");
+  assert.ok(await js("(()=>{const r=document.querySelector('#theme-menu').getBoundingClientRect();return r.left>=0 && r.right<=innerWidth && r.top>=document.querySelector('.theme-trigger').getBoundingClientRect().bottom;})()"));
+  nativeTheme.themeSource = 'dark'; await expectTheme('ink');
+  await selectTheme('#theme-menu', 'sand'); await expectTheme('sand');
+  nativeTheme.themeSource = 'light';
+  await selectTheme('#theme-menu', 'indigo'); await expectTheme('indigo');
+  assert.equal(await js("getComputedStyle(document.documentElement).colorScheme"), 'dark');
+  assert.equal(await js("window.themeTerminal===document.querySelector('.xterm') && window.themeTerminal.textContent.includes('theme-output')"),true);
+  assert.notEqual(await js("getComputedStyle(document.querySelector('.pty-screen')).backgroundColor"),initialTerminalColor);
+  await js("document.querySelector('.inspector-tabs button:first-child').click()");
+  await waitFor("!document.querySelector('.terminal-panel')");
+  if(process.env.JALO_THEME_SCREENSHOT){
+    await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+    fs.writeFileSync(process.env.JALO_THEME_SCREENSHOT,(await win.webContents.capturePage()).toPNG());
+  }
+  await js("document.querySelector('#theme-menu').hidePopover()");
+  assert.equal(await js("window.smokePrompt"),'草稿 A');
   assert.equal(await js("!!document.querySelector('.run-result')"),false);
   assert.ok(await js(`(()=>{const row=document.querySelector('.mode-controls-row');
     const [mode,file,hint]=Array.from(row.children).map(node=>node.getBoundingClientRect());
@@ -345,6 +372,8 @@ app.whenReady().then(async()=>{
   await waitFor("document.querySelector('[data-event-id=\"event-20\"]') && Math.abs(document.querySelector('[data-event-id=\"event-20\"]').getBoundingClientRect().top-document.querySelector('.conversation').getBoundingClientRect().top)<3");
   await input('关闭前最后草稿');await new Promise(resolve=>{win.once('closed',resolve);win.close();});
   await openWindow(url);await waitFor("window.smokePrompt==='关闭前最后草稿'");
+  await expectTheme('indigo');
+  assert.equal(await js("document.querySelector('#theme-menu input:checked').value"), 'indigo');
   assert.match(await js("document.querySelector('.reference-chips').textContent"),/index.vue · 整个文件/);
   await input('@index');await waitFor("document.querySelectorAll('.mention-menu [role=option]').length===2");
   delayReference=true;await key('Enter');await waitFor("document.querySelector('.mention-editor').getAttribute('aria-readonly')==='true'");
@@ -468,7 +497,7 @@ app.whenReady().then(async()=>{
   await js("document.querySelector('.provider-select-trigger').click()");
   await waitFor("!!document.querySelector('.provider-menu')");
   if(process.env.JALO_PROVIDER_SCREENSHOT){await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');fs.writeFileSync(process.env.JALO_PROVIDER_SCREENSHOT,(await win.webContents.capturePage()).toPNG());}
-  await js("document.querySelector('.settings-section-heading').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))");
+  await js("document.querySelector('.settings-modal .settings-section-heading').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))");
   await waitFor("!document.querySelector('.provider-menu')");
   await js("document.querySelector('.settings-modal > footer button').click()");await waitFor("!document.querySelector('.settings-modal')");
   assert.equal(state.settings.provider,'ollama');assert.equal(state.settings.baseUrl,'http://127.0.0.1:11434');
@@ -479,6 +508,8 @@ app.whenReady().then(async()=>{
   await js("document.querySelector('.provider-select-trigger').click()");await waitFor("!!document.querySelector('.provider-menu')");
   longTask.status='running';fixtureUpdate(longTask);
   await waitFor("document.querySelector('.provider-select-trigger').disabled && !document.querySelector('.provider-menu')");
+  await selectTheme('.settings-modal', 'system'); await expectTheme('pine');
+  assert.equal(await js("document.querySelector('#theme-menu input:checked').value"), 'system');
   longTask.status='completed';fixtureUpdate(longTask);
   await waitFor("!document.querySelector('.provider-select-trigger').disabled");
   for(const name of ['Ollama','LM Studio']){
@@ -488,4 +519,15 @@ app.whenReady().then(async()=>{
   }
   await js("document.querySelector('.settings-modal > footer button').click()");await waitFor("!document.querySelector('.settings-modal')");
   assert.equal(state.settings.provider,'lmstudio');
+  // Allow the model selector to refresh after saving before destroying the window.
+  await waitFor("document.querySelector('.composer-caption').textContent.includes('LM Studio')");
+  await js("document.querySelector('.theme-trigger').click()");
+  await waitFor("document.querySelector('#theme-menu:popover-open input:checked')?.value==='system'");
+  await js("document.querySelector('#theme-menu input:checked').focus()");
+  win.webContents.sendInputEvent({type:'keyDown',keyCode:'Right'});
+  win.webContents.sendInputEvent({type:'keyUp',keyCode:'Right'});
+  await waitFor("document.querySelector('#theme-menu input:checked').value==='pine'");
+  nativeTheme.themeSource = 'dark';
+  await waitFor("matchMedia('(prefers-color-scheme: dark)').matches");
+  await expectTheme('pine');
 }).then(()=>finish()).catch(finish);

@@ -6,6 +6,7 @@ import type { Mode, FileReference, Api, Snapshot, TaskSummary, Project, GitRevie
 import { busyStatuses, defaults } from '../shared/types';
 import { modelServiceKey, modelServiceName } from '../shared/model-service';
 import './style.css';
+import { AppearanceProvider, ThemeMenu } from './appearance';
 import './context-usage.css';
 import { ContinuationDialog } from './continuation-dialog';
 import { GitPanel } from './git-panel';
@@ -280,7 +281,7 @@ function App() {
       <div className="sidebar-bottom"><div className="local-badge"><span className="green-dot"/>本地模型 · 本地记录</div><button onClick={() => setSettingsOpen(true)}><Settings2 size={16}/>模型与设置<ChevronRight size={15}/></button></div>
     </aside>
     <main className="workspace">
-      <header className="topbar"><div className="breadcrumb"><Folder size={15}/><span>{project?.name || '无项目'}</span><span className="slash">/</span><strong>{task ? '任务详情' : '新建任务'}</strong></div></header>
+      <header className="topbar"><div className="breadcrumb"><Folder size={15}/><span>{project?.name || '无项目'}</span><span className="slash">/</span><strong>{task ? '任务详情' : '新建任务'}</strong></div><ThemeMenu/></header>
       <div className="conversation-pane">
       <div className="conversation" key={viewKey(projectId,taskId)} ref={conversation} onScroll={handleConversationScroll} onToggleCapture={event => { if (event.target instanceof HTMLDetailsElement) rememberExpanded(event.target, expanded.current, expandedGroups.current); schedulePosition(); }}
         onWheel={event => { if (event.deltaY < 0) pauseFollowing(); }}
@@ -356,4 +357,4 @@ function App() {
     }}/>}
   </div>;
 }
-createRoot(document.getElementById('root')!).render(<App/>);
+createRoot(document.getElementById('root')!).render(<AppearanceProvider><App/></AppearanceProvider>);

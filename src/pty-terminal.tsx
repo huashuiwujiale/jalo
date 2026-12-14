@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
+import { useTheme } from './appearance';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import type { Api } from '../shared/types';
@@ -8,9 +9,12 @@ import type { Api } from '../shared/types';
 export function PtyTerminal({ api, taskId, runId, commandId, running }: { api: Api; taskId: string; runId: string; commandId: string; running: boolean }) {
   const host = useRef<HTMLDivElement>(null), live = useRef(running);
   live.current = running;
+  const emulator = useRef<Terminal | null>(null);
+  const { colors } = useTheme();
   const [error, setError] = useState(''), [text, setText] = useState(''), [confirmed, setConfirmed] = useState<string>(), [sending, setSending] = useState(false);
   useEffect(() => {
-    const terminal = new Terminal({ disableStdin: true, scrollback: 2000, fontSize: 12, theme: { background: '#15181d', foreground: '#d8dde5' } });
+    const terminal = new Terminal({ disableStdin: true, scrollback: 2000, fontSize: 12 });
+    emulator.current = terminal;
     const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(host.current!);
     let disposed = false, cursor = 0, timer: ReturnType<typeof setTimeout>;
     const target = { taskId, runId, commandId };
@@ -29,8 +33,14 @@ export function PtyTerminal({ api, taskId, runId, commandId, running }: { api: A
       } catch (error) { if (!disposed) { setError(String(error)); if (live.current) timer = setTimeout(poll, 2000); } }
     };
     void poll();
-    return () => { disposed = true; clearTimeout(timer); observer.disconnect(); terminal.dispose(); };
+    return () => { disposed = true; clearTimeout(timer); observer.disconnect(); emulator.current = null; terminal.dispose(); };
   }, [api, taskId, runId, commandId]);
+  // Recolour in place so output, selection and the polling cursor survive a switch.
+  useEffect(() => {
+    if (emulator.current) emulator.current.options.theme = {
+      background: colors['terminal-bg'], foreground: colors['terminal-fg'],
+    };
+  }, [colors, api, taskId, runId, commandId]);
   const send = async () => {
     if (confirmed === undefined || sending) return;
     setSending(true);

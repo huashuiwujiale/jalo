@@ -3,6 +3,7 @@ import { Check, Cpu, HardDrive, LoaderCircle, RefreshCw, X } from 'lucide-react'
 import type { Api, LocalModel, Settings, Snapshot } from '../shared/types';
 import { busyStatuses } from '../shared/types';
 import { changeModelService, modelServiceName } from '../shared/model-service';
+import { ThemePicker } from './appearance';
 import { AppMaintenance } from './app-maintenance';
 import { ModelEvaluation } from './model-evaluation';
 import { ProviderSelector } from './provider-selector';
@@ -35,8 +36,8 @@ export function SettingsDialog({ api, state, close, fail }: { api: Api; state: S
     };
   }, []);
   return <div className="modal-backdrop" onClick={e => { if (e.target === e.currentTarget && !working) close(); }}><section className="settings-modal" role="dialog" aria-modal="true" aria-label="模型与设置"><header><div><span className="settings-icon"><Cpu size={22}/></span><div><h2>模型与设置</h2><p>你的模型，你的工作环境。</p></div></div><button aria-label="关闭设置" disabled={working} onClick={close}><X size={19}/></button></header>
-    {locked && <div className="locked-note">任务或模型实测期间，模型与配置已锁定。请先完成或停止运行。</div>}
-    <div className="settings-body"><AppMaintenance api={api}/><div className="settings-section-heading"><span>连接 {modelServiceName(draft)}</span><small className={connected ? 'connected' : ''}><i className={connected ? 'green-dot' : 'gray-dot'}/>{connected ? '服务可达' : '尚未连接'}</small></div>
+    {locked && <div className="locked-note">任务或实测期间，模型配置已锁定，仍可切换外观。</div>}
+    <div className="settings-body"><ThemePicker/><div className="settings-section-heading"><span>连接 {modelServiceName(draft)}</span><small className={connected ? 'connected' : ''}><i className={connected ? 'green-dot' : 'gray-dot'}/>{connected ? '服务可达' : '尚未连接'}</small></div>
       <fieldset disabled={locked || working}><ProviderSelector value={draft.provider || 'lmstudio'} disabled={locked || working} onChange={provider => { setDraft(changeModelService(draft, provider)); connectionChanged(); }}/><label>服务地址<input value={draft.baseUrl} placeholder={draft.provider === 'ollama' ? 'http://127.0.0.1:11434' : 'http://127.0.0.1:1234'} onChange={e => { field('baseUrl', e.target.value); connectionChanged(); }}/></label><label>访问令牌 <small>可选，使用系统加密存储</small><input type="password" autoComplete="off" value={draft.token} placeholder="未启用认证时留空" onChange={e => { field('token', e.target.value); connectionChanged(); }}/></label><button className="outline connect-button" onClick={() => perform(async () => { await api.saveSettings(draft); const m = await api.models(); setModels(m); setConnected(true); setFeedback(`连接成功，发现 ${m.length} 个语言模型`); })}><RefreshCw size={14} className={working ? 'spin' : ''}/>保存并检测连接</button></fieldset>
       <div className="settings-section-heading"><span>本地模型</span><small>{models.length} 个可用</small></div>
       <fieldset disabled={locked || working}><label>默认模型<select value={draft.model} onChange={e => field('model', e.target.value)}><option value="">选择一个模型</option>{draft.model && !models.some(m => m.key === draft.model) && <option value={draft.model}>{draft.model}</option>}{models.map(m => <option key={m.key} value={m.key} disabled={m.toolUse === false}>{m.name}</option>)}</select></label></fieldset>
@@ -51,6 +52,7 @@ export function SettingsDialog({ api, state, close, fail }: { api: Api; state: S
       </fieldset><p className="settings-hint">发送任务时若已加载实例的上下文与 Jalo 设置不一致，会自动卸载并按 Jalo 设置重新加载以保持一致。执行任务还需容纳工具定义、历史和输出预留，建议从 16384 开始。</p>
       {draft.provider !== 'ollama' && <p className="settings-hint">关闭思考适用于支持该选项的模型，从下一次任务或实测请求生效，无需重新加载。若模型只返回思考而无正文，可先关闭思考再实测。</p>}
       <ModelEvaluation reports={state.evaluations || []} api={api} disabled={tasksBusy || working} model={draft.model} start={async () => { await api.saveSettings(draft); await api.startEvaluation(); }} fail={fail}/>
+      <AppMaintenance api={api}/>
     </div><footer><span>{feedback || '配置和任务记录保存在这台 Mac 上'}</span><button className="primary" disabled={locked || working} onClick={() => perform(async () => { await api.saveSettings(draft); close(); })}>{working ? <LoaderCircle size={15} className="spin"/> : <Check size={15}/>}保存设置</button></footer>
   </section></div>;
 }

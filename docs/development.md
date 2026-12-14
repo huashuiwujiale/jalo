@@ -63,3 +63,11 @@ xvfb-run -a npm run test:ui -- --disable-setuid-sandbox
 每项代码修改完成后先运行相关检查，再单独提交。报告实际执行的测试、失败/跳过/未运行项及平台范围。云环境保存的依赖可以复用；Vite、Xvfb 和 Electron 进程需要在新任务中重新启动。
 
 2026-10-19 的 Linux 云端验证：Node 22.23.3，逻辑测试 211 项通过、0 失败；Electron 模拟界面回归通过；100 次临时文件替换检查未返回旧符号链接。macOS 原生与真实模型验收未在此环境运行。
+
+## 新增界面主题
+
+1. 在 [src/themes.ts](../src/themes.ts) 的 `themes` 数组中复制一套最接近的配色，修改 `id`、`name` 和 `colors`。使用唯一且稳定的 ID，保留 `system` 给跟随系统选项。浅色继承 `...light`，深色继承 `...dark`，并设置对应的 `scheme`。
+2. 顶部菜单和设置页会自动生成预览。组件用 `var(--surface)`、`var(--body)`、`var(--accent)` 等语义变量。悬停、选中和状态背景统一在 [src/appearance.css](../src/appearance.css) 派生。终端从当前配色读取 `terminal-bg` 和 `terminal-fg`。
+3. 运行 `npm test` 检查 ID 和主要文字的对比度，运行 `npm run test:ui` 验证切换与窗口重开。可设置 `JALO_THEME_SCREENSHOT` 为临时 PNG 路径，保存模拟界面的主题菜单截图。
+
+外观偏好由渲染进程保存在当前来源的 localStorage（`jalo.theme`）。开发版和安装版的来源不同，偏好各自独立。找不到已保存的主题时自动跟随系统。
