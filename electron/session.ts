@@ -24,7 +24,7 @@ export class SessionStore {
       }
       for(const [projectId,taskId] of Object.entries(raw.projectTasks || {})) {
         const parsed=selectionSchema.safeParse({projectId,taskId});
-        if(parsed.success && projectId) this.state.projectTasks[projectId]=parsed.data.taskId;
+        if(parsed.success) this.state.projectTasks[projectId]=parsed.data.taskId;
       }
     } catch { this.state=emptySession();this.warning='会话记录无法读取，已保留原文件副本；任务历史不受影响。'; }
     if(this.warning) { try { fs.copyFileSync(file,`${file}.unreadable-${Date.now()}.bak`,fs.constants.COPYFILE_EXCL); } catch {} }

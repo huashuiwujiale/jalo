@@ -22,7 +22,7 @@ import { DiagnosticLog, diagnosticReport, errorCategory, saveDiagnosticReport } 
 import { SettingsService } from './settings-service';
 import { createProvider } from '../engine/providers';
 import { modelServiceKey } from '../shared/model-service';
-import { submitSchema, taskAttachmentSchema, thinkingSchema } from '../shared/validation';
+import { submitSchema, taskAttachmentSchema, taskProjectSchema, thinkingSchema } from '../shared/validation';
 import { linkedPlanContext, pageTaskEvents } from '../shared/task-history';
 import { changeView, markUnverifiedWrites, searchTaskIds, taskDetail, taskSummary } from '../shared/task-wire';
 import { ReplyStream, UpdateBatch } from './ipc-updates';
@@ -210,13 +210,14 @@ async function runFollowup(taskId: string, id: string) {
   } finally { releaseTasks(); }
   return submitTask({ taskId, projectId: task.projectId, prompt: next.prompt, mode: next.mode, model: next.model, thinking: next.thinking, ...(next.reviewRunId ? { reviewRunId: next.reviewRunId } : {}), ...(next.gitReview ? { gitReview: next.gitReview } : {}) }, id);
 }
+const projectWorkerEvents = new Set<WorkerEvent['type']>(['managed-command', 'command-status', 'attachment-request', 'checkpoint', 'command', 'check', 'process', 'change', 'approval', 'approval-resolved']);
 function pump() {
   if (active || modelOperation || evaluation?.busy || quitting || storageFailed) return;
   const queued = tasks.filter(t => t.status === 'queued').sort((a, b) => (a.queuedAt || a.createdAt) - (b.queuedAt || b.createdAt))[0];
   if (!queued) return;
   const task = readTask(queued.id);
   const project = store.projects().find(p => p.id === task.projectId);
-  if (!project) { task.status = 'failed'; task.error = '项目不存在'; try { persist(task); } catch { return; } setImmediate(pump); return; }
+  if (task.projectId && !project) { task.status = 'failed'; task.error = '项目不存在'; try { persist(task); } catch { return; } setImmediate(pump); return; }
   try {
     task.status = 'running'; task.error = undefined;
     progress(task, 'preparing');
@@ -231,11 +232,12 @@ function pump() {
     worker.on('message', (event: WorkerEvent) => {
       if (active?.worker !== worker || quitting || event.runId !== task.currentRunId) return;
       try {
+        if (!project && projectWorkerEvents.has(event.type)) { finish(task, 'failed', '无项目对话不能使用项目工具'); return; }
         const run = currentRun(task);
         if (event.type === 'managed-command') {
           const approved = active.commandApproval; active.commandApproval = undefined;
           const reply = (result?: string, error?: string) => { if (active?.worker === worker) worker.postMessage({ type: 'command-result', id: event.approval.id, result, error }); };
-          if (!run || run.mode !== 'execute' || run.progress?.phase === 'stopping' || !approved?.tty || JSON.stringify(approved) !== JSON.stringify(event.approval)) { reply(undefined, '终端命令缺少有效的逐条确认'); return; }
+          if (!project || !run || run.mode !== 'execute' || run.progress?.phase === 'stopping' || !approved?.tty || JSON.stringify(approved) !== JSON.stringify(event.approval)) { reply(undefined, '终端命令缺少有效的逐条确认'); return; }
           void (async () => {
             const files = await projectFiles(project.path);
             const cwd = await files.resolve(path.relative(project.path, approved.cwd) || '.');
@@ -309,7 +311,7 @@ function pump() {
         }
         if (event.type === 'command' && run) { run.commands ??= []; const index = run.commands.findIndex(c => c.id === event.command.id); if (index < 0) run.commands.push(event.command); else run.commands[index] = event.command; persist(task); return; }
         if (event.type === 'check' && run) run.checks.push(event.check);
-        if (event.type === 'process') { if (event.running) { active.pids.add(event.pid); if (run?.progress?.phase !== 'stopping') { progress(task, 'command'); persist(task, 'deferred', task.currentRunId, true, true); } } else { active.pids.delete(event.pid); fileNameIndex.clear(project.path); } return; }
+        if (event.type === 'process') { if (event.running) { active.pids.add(event.pid); if (run?.progress?.phase !== 'stopping') { progress(task, 'command'); persist(task, 'deferred', task.currentRunId, true, true); } } else { active.pids.delete(event.pid); if (project) fileNameIndex.clear(project.path); } return; }
         if (event.type === 'delta') { replies.append(task.id, task.currentRunId!, event.text); return; }
         if (event.type === 'message-patch') {
           let changed: boolean;
@@ -319,7 +321,7 @@ function pump() {
           return;
         }
         if (event.type === 'event') { task.events.push(event.event); if (event.event.role === 'assistant') replies.end(task.id); if (event.event.kind === 'error') diagnostics.record({ event: 'tool_error', taskId: task.id, runId: task.currentRunId, errorCategory: errorCategory(event.event.text) }); }
-        if (event.type === 'change') { fileNameIndex.clear(project.path); if (run && event.checkpoint) { const i = run.changes.findIndex(c => c.path === event.checkpoint!.path); if (i < 0) run.changes.push(event.checkpoint); else run.changes[i] = event.checkpoint; } const index = task.changes.findIndex(c => c.path === event.change.path); if (index < 0) task.changes.push(event.change); else task.changes[index] = event.change; }
+        if (event.type === 'change') { if (project) fileNameIndex.clear(project.path); if (run && event.checkpoint) { const i = run.changes.findIndex(c => c.path === event.checkpoint!.path); if (i < 0) run.changes.push(event.checkpoint); else run.changes[i] = event.checkpoint; } const index = task.changes.findIndex(c => c.path === event.change.path); if (index < 0) task.changes.push(event.change); else task.changes[index] = event.change; }
         if (event.type === 'approval') { if (run?.progress?.phase === 'stopping') return; task.approval = event.approval; task.status = 'waiting'; progress(task, 'approval'); }
         if (event.type === 'approval-resolved') { task.approval = undefined; task.status = 'running'; if (run?.progress?.phase !== 'stopping') progress(task, 'tool'); }
         if (event.type === 'done') { if (run?.progress?.phase === 'stopping') { finish(task, 'cancelled'); return; } if (run?.mode === 'plan' && event.status === 'completed' && event.result?.trim()) run.planText = event.result; task.lastRun = event.evidence; finish(task, event.status, event.error, event.stopReason); return; }
@@ -336,7 +338,7 @@ function pump() {
     worker.on('exit', code => { if (active?.worker === worker) { diagnostics.record({ event: 'worker_exit', taskId: task.id, runId: task.currentRunId, exitCode: code }); finish(task, 'interrupted', `任务进程意外退出（${code}）。${stderr.slice(-500)} 请检查修改后手动继续。`); } });
     worker.on('spawn', () => {
       if (active?.worker !== worker || quitting) return;
-      try { worker.postMessage({ type: 'start', input: { ...payload.input, followups: task.followups?.filter(f => f.kind === 'steer') }, root: project.path, backupDir: path.join(app.getPath('userData'), 'backups', task.id), commandDirectory: path.join(app.getPath('userData'), 'commands', task.id, task.currentRunId!), settings: configs.get(task.id) || settings() }); }
+      try { worker.postMessage({ type: 'start', input: { ...payload.input, followups: task.followups?.filter(f => f.kind === 'steer') }, root: project?.path, backupDir: path.join(app.getPath('userData'), 'backups', task.id), commandDirectory: path.join(app.getPath('userData'), 'commands', task.id, task.currentRunId!), settings: configs.get(task.id) || settings() }); }
       catch (error) { finish(task, 'failed', (error as Error).message); }
     });
     persist(task);
@@ -449,12 +451,12 @@ function registerApi() {
   });
   register('task:summary', (raw: unknown) => summary(findSummary(uuid.parse(raw))));
   register('tasks:page', (raw: unknown) => {
-    const input = z.object({ projectId: uuid.optional(), archived: z.boolean().optional(), query: z.string().max(2000).optional(), limit: z.number().int().min(1).max(100).optional(), cursor: z.object({ createdAt: z.number().int().nonnegative(), id: z.string().min(1).max(200) }).strict().optional() }).strict().parse(raw);
+    const input = z.object({ projectId: taskProjectSchema.optional(), archived: z.boolean().optional(), query: z.string().max(2000).optional(), limit: z.number().int().min(1).max(100).optional(), cursor: z.object({ createdAt: z.number().int().nonnegative(), id: z.string().min(1).max(200) }).strict().optional() }).strict().parse(raw);
     const page = store.taskPage(input);
     return { ...page, tasks: page.tasks.map(summary) };
   });
   register('tasks:search', (raw: unknown) => {
-    const input = z.object({ projectId: uuid, archived: z.boolean(), query: z.string().max(2000) }).strict().parse(raw);
+    const input = z.object({ projectId: taskProjectSchema, archived: z.boolean(), query: z.string().max(2000) }).strict().parse(raw);
     const resident = [...residentTasks.values()], ids = new Set(store.search(input.projectId, input.archived, input.query));
     for (const task of resident) ids.delete(task.id);
     for (const id of searchTaskIds(resident, input.projectId, input.archived, input.query)) ids.add(id);
@@ -589,8 +591,9 @@ function registerApi() {
     if (modelOperation) throw new Error('模型正在加载或卸载，请稍后创建任务');
     const config = { ...settings(), ...(input.thinking !== undefined ? { thinking: input.thinking } : {}), ...(input.model !== undefined ? { model: input.model } : {}) };
     if (!config.model) throw new Error('请先在聊天框或模型设置中选择模型');
-    const project = store.projects().find(p => p.id === input.projectId); if (!project) throw new Error('请先选择项目');
-    await fs.access(project.path);
+    const project = input.projectId ? store.projects().find(p => p.id === input.projectId) : undefined;
+    if (input.projectId && !project) throw new Error('请先选择项目');
+    if (project) await fs.access(project.path);
     if (quitting) throw new Error('应用正在退出，不能启动新任务');
     let task = input.taskId ? readTask(input.taskId) : undefined;
     if (input.taskId && !task) throw new Error('任务不存在');
@@ -598,29 +601,29 @@ function registerApi() {
     if (task && (busyStatuses.includes(task.status) || task.projectId !== input.projectId)) throw new Error('该任务尚未结束或不属于当前项目');
     const source = input.continuation && task?.runs?.find(r => r.id === input.continuation!.runId);
     if (input.continuation && (!task || !source || source.id !== task.currentRunId || source.mode !== input.mode || input.planRunId || source.reviewRunId !== input.reviewRunId || JSON.stringify(source.gitReview && { path: source.gitReview.path, version: source.gitReview.version }) !== JSON.stringify(input.gitReview))) throw new Error('续接目标已变化或不属于当前轮次，请重新查看摘要');
-    const continuation = input.continuation && task ? await prepareContinuation(task, project.path, config) : undefined;
+    const continuation = input.continuation && task && project ? await prepareContinuation(task, project.path, config) : undefined;
     if (continuation && continuation.version !== input.continuation!.version) throw new Error('续接摘要或文件已变化，请重新查看摘要');
-    const references = await captureReferences(project, input.references);
+    const references = project ? await captureReferences(project, input.references) : [];
     const plan = input.planRunId ? task?.runs?.find(r => r.id === input.planRunId && r.mode === 'plan' && r.status === 'completed') : undefined;
     if (input.planRunId && (!plan || input.mode !== 'execute')) throw new Error('只能执行已完成且属于当前任务的计划');
     const review = input.reviewRunId ? task?.runs?.find(r => r.id === input.reviewRunId) : undefined;
     if (input.gitReview && (input.mode !== 'review' || input.reviewRunId || input.planRunId)) throw new Error('Git 差异只用于独立的审查模式');
-    const gitTarget = input.gitReview ? await gitPatch(project.path, input.gitReview.path, input.gitReview.version) : undefined;
+    const gitTarget = input.gitReview && project ? await gitPatch(project.path, input.gitReview.path, input.gitReview.version) : undefined;
     if (gitTarget?.truncated) throw new Error('该文件差异超过审查上限，请缩小改动后重新选择');
     if (input.mode === 'review' && !gitTarget && (!review || busyStatuses.includes(review.status))) throw new Error('请先选择已有核验记录且已结束的轮次进行审查');
     if (input.reviewRunId && input.mode !== 'review') throw new Error('审查轮次只用于审查模式');
     // Re-read planned file paths now. Never reuse a plan's old line ranges.
     const plannedFiles = plan ? [...new Set(plan.references.map(r => r.path))] : [];
     const planContext = plan ? linkedPlanContext(plan, plannedFiles) : '';
-    for (const file of plannedFiles) await referenceFile(project, file);
-    if (continuation) await validateContinuationBudget(project.path, continuation, input.prompt, config, [referenceContext(references), planContext, gitTarget?.patch || '', review?.changes.filter(c => c.state === 'written').map(c => c.patch).join('\n').slice(0, 24000) || ''].join('\n'));
+    if (project) for (const file of plannedFiles) await referenceFile(project, file);
+    if (continuation && project) await validateContinuationBudget(project.path, continuation, input.prompt, config, [referenceContext(references), planContext, gitTarget?.patch || '', review?.changes.filter(c => c.state === 'written').map(c => c.patch).join('\n').slice(0, 24000) || ''].join('\n'));
     if (quitting) throw new Error('应用正在退出，不能启动新任务');
     if (modelOperation) throw new Error('模型正在加载或卸载，请稍后创建任务');
     if (evaluation.busy) throw new Error('模型能力实测正在运行，请结束实测后提交任务');
     if (!task) {
-      task = { id: randomUUID(), projectId: project.id, title: input.prompt.slice(0, 50), model: config.model, status: 'queued', createdAt: Date.now(), messages: [], events: [], changes: [] };
+      task = { id: randomUUID(), projectId: input.projectId, title: input.prompt.slice(0, 50), model: config.model, status: 'queued', createdAt: Date.now(), messages: [], events: [], changes: [] };
     }
-    if (!continuation && ['interrupted', 'cancelled', 'failed'].includes(task.status)) task.messages.push({ role: 'assistant', content: '上一轮未正常完成，可能已有部分文件修改或命令执行。请先检查当前状态，不要自动重放历史工具调用。' });
+    if (!continuation && ['interrupted', 'cancelled', 'failed'].includes(task.status)) task.messages.push({ role: 'assistant', content: project ? '上一轮未正常完成，可能已有部分文件修改或命令执行。请先检查当前状态，不要自动重放历史工具调用。' : '上一轮回复未完整生成，请按最新要求继续。' });
     if (continuation) task.contextStart = task.messages.length;
     const run: Run = { ...(continuation ? { continuation: { runId: continuation.runId, version: continuation.version, files: continuation.files } } : {}), id: randomUUID(), taskId: task.id, mode: input.mode, model: config.model, thinking: config.thinking || config.lmStudioReasoning || 'auto', input: input.prompt, createdAt: Date.now(), status: 'queued', references, changes: [], checks: [], planRunId: input.planRunId, reviewRunId: input.reviewRunId, ...(gitTarget ? { gitReview: { path: gitTarget.path, version: gitTarget.version, patch: gitTarget.patch } } : {}) };
     task.runs ??= []; task.runs.push(run); task.currentRunId = run.id; task.mode = input.mode;

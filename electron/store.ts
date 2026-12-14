@@ -152,7 +152,7 @@ export class Store {
     if (input.cursor) { where.push("(CAST(json_extract(data,'$.createdAt') AS INTEGER),id)<(?,?)"); values.push(input.cursor.createdAt, input.cursor.id); }
     const rows = this.db.prepare(`SELECT data FROM task_catalog ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY CAST(json_extract(data,'$.createdAt') AS INTEGER) DESC,id DESC LIMIT ?`).all(...values, limit + 1);
     const tasks: TaskSummary[] = rows.slice(0, limit).map(row => JSON.parse(String(row.data))), last = tasks.at(-1);
-    const counts = input.projectId ? this.db.prepare('SELECT archived,count(*) AS count FROM task_catalog WHERE project_id=? GROUP BY archived').all(input.projectId) : [];
+    const counts = input.projectId !== undefined ? this.db.prepare('SELECT archived,count(*) AS count FROM task_catalog WHERE project_id=? GROUP BY archived').all(input.projectId) : [];
     return { tasks, ...(rows.length > limit && last ? { next: { createdAt: last.createdAt, id: last.id } } : {}), counts: [Number(counts.find(row => row.archived === 0)?.count || 0), Number(counts.find(row => row.archived === 1)?.count || 0)] };
   }
   summary(id: string): TaskSummary {

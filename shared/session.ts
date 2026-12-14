@@ -32,10 +32,10 @@ export function rememberView(state: SessionState, view: SessionView) {
     }
   }
   state.selected = { projectId:view.projectId, taskId:view.taskId };
-  if(view.projectId) state.projectTasks[view.projectId] = view.taskId;
+  state.projectTasks[view.projectId] = view.taskId;
 }
 export function restoreView(state: SessionState, snapshot: { projects: Project[]; tasks: (TaskSummary | Task)[] }, selection = state.selected): SessionView {
-  const projectId = snapshot.projects.some(p=>p.id===selection.projectId) ? selection.projectId : snapshot.projects[0]?.id || '';
+  const projectId = !selection.projectId || snapshot.projects.some(p=>p.id===selection.projectId) ? selection.projectId : snapshot.projects[0]?.id || '';
   const preferred = projectId === selection.projectId ? selection.taskId : state.projectTasks[projectId] || '';
   const task = snapshot.tasks.find(t=>t.id===preferred && t.projectId===projectId);
   const view = structuredClone(state.views[viewKey(projectId,task?.id || '')] || emptyView(projectId,task?.id));
