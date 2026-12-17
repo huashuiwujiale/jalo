@@ -411,7 +411,7 @@ function App() {
     </aside>}
     {error && <div className="toast" role="alert"><span>{error}</span><button aria-label="关闭提示" onClick={() => setError('')}><X size={16}/></button></div>}
     {picker && project && <FilePicker key={project.id} project={project} initialPath={picker.path} initialLine={picker.line} initialReference={references.find(r=>r.projectId===project.id && r.path===picker.path)} close={() => setPicker(undefined)} choose={ref => { setReferences(old => [...old.filter(r => !(r.projectId === ref.projectId && r.path === ref.path)), ref].slice(0, 8)); setPicker(undefined); }}/>}
-    {continuationOpen && task && <ContinuationDialog key={task.id} api={api} taskId={task.id} extraGoal={prompt} model={effectiveModel} thinking={requestThinking} close={() => setContinuationOpen(false)} resumed={() => { setContinuationOpen(false); setPrompt(''); setReferences([]); setGitReview(undefined); setRunId(''); setMode(task.mode || 'execute'); }}/>}
+    {continuationOpen && task && <ContinuationDialog key={task.id} api={api} taskId={task.id} extraGoal={prompt} model={effectiveModel} thinking={requestThinking} references={references} close={() => setContinuationOpen(false)} resumed={() => { setContinuationOpen(false); setPrompt(''); setReferences([]); setGitReview(undefined); setRunId(''); setMode(task.mode || 'execute'); }}/>}
     {searchScope && <QuickPalette key={searchScope} api={api} state={state} initial={searchScope} projectId={projectId}
       canPickFile={canPickFile} actions={quickActions()} chooseTask={chooseTask} chooseProject={chooseProject}
       preview={path => setPicker({ path })} close={() => setSearchScope(undefined)}/>}

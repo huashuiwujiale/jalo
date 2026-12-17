@@ -22,7 +22,7 @@ import { DiagnosticLog, diagnosticReport, errorCategory, saveDiagnosticReport } 
 import { SettingsService } from './settings-service';
 import { createProvider } from '../engine/providers';
 import { modelServiceKey } from '../shared/model-service';
-import { submitSchema, taskAttachmentSchema, taskProjectSchema, thinkingSchema } from '../shared/validation';
+import { referenceSchema, submitSchema, taskAttachmentSchema, taskProjectSchema, thinkingSchema } from '../shared/validation';
 import { linkedPlanContext, pageTaskEvents } from '../shared/task-history';
 import { changeView, markUnverifiedWrites, searchTaskIds, taskDetail, taskSummary } from '../shared/task-wire';
 import { ReplyStream, UpdateBatch } from './ipc-updates';
@@ -688,11 +688,11 @@ function registerApi() {
     } finally { if (lockedProjectId) projectLocks.delete(lockedProjectId); releaseTasks(); }
   });
   register('task:resume', async (raw: unknown) => {
-    const input = z.object({ taskId: uuid, runId: uuid, version: z.string().regex(/^[a-f0-9]{64}$/), goal: z.string().trim().min(1).max(16000), thinking: thinkingSchema.optional(), model: z.string().min(1).max(300).optional() }).strict().parse(raw);
+    const input = z.object({ taskId: uuid, runId: uuid, version: z.string().regex(/^[a-f0-9]{64}$/), goal: z.string().trim().min(1).max(16000), thinking: thinkingSchema.optional(), model: z.string().min(1).max(300).optional(), references: z.array(referenceSchema).max(8).optional() }).strict().parse(raw);
     try {
     const task = readTask(input.taskId), run = currentRun(task);
     if (!run || run.id !== input.runId) throw new Error('续接目标已变化，请重新查看摘要');
-    return await submitTask({ taskId: task.id, projectId: task.projectId, prompt: input.goal, model: input.model, thinking: input.thinking, mode: run.mode,
+    return await submitTask({ taskId: task.id, projectId: task.projectId, prompt: input.goal, model: input.model, thinking: input.thinking, mode: run.mode, references: input.references,
       ...(run.reviewRunId ? { reviewRunId: run.reviewRunId } : {}), ...(run.gitReview ? { gitReview: { path: run.gitReview.path, version: run.gitReview.version } } : {}), continuation: { runId: run.id, version: input.version } });
     } finally { releaseTasks(); }
   });

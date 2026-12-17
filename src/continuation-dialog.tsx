@@ -1,9 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import type { Api, ThinkingMode } from '../shared/types';
+import type { Api, FileReference, ThinkingMode } from '../shared/types';
 import type { ContinuationPreview } from '../shared/continuation';
 import { stopLabels } from '../shared/continuation';
 
-export function ContinuationDialog({ api, taskId, extraGoal, model, thinking, close, resumed }: { api: Api; taskId: string; extraGoal: string; model: string; thinking?: ThinkingMode; close: () => void; resumed: () => void }) {
+export function ContinuationDialog({ api, taskId, extraGoal, model, thinking, references, close, resumed }: {
+  api: Api; taskId: string; extraGoal: string; model: string; thinking?: ThinkingMode; references: FileReference[];
+  close: () => void; resumed: () => void;
+}) {
   const [preview, setPreview] = useState<ContinuationPreview>(), [goal, setGoal] = useState<string>(), [error, setError] = useState(''), [loading, setLoading] = useState(false), [sending, setSending] = useState(false), [attempt, retry] = useState(0);
   useEffect(() => {
     let active = true; setLoading(true); setError(''); setPreview(undefined);
@@ -13,7 +16,7 @@ export function ContinuationDialog({ api, taskId, extraGoal, model, thinking, cl
   const start = async () => {
     if (!preview || !goal?.trim()) return;
     setSending(true); setError('');
-    try { await api.resumeTask({ taskId, runId: preview.runId, version: preview.version, goal, model, thinking }); resumed(); }
+    try { await api.resumeTask({ taskId, runId: preview.runId, version: preview.version, goal, model, thinking, references }); resumed(); }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setSending(false); }
   };
@@ -22,6 +25,7 @@ export function ContinuationDialog({ api, taskId, extraGoal, model, thinking, cl
     {preview && <><p>{stopLabels[preview.checkpoint.reason]}{preview.checkpoint.step ? ` · 第 ${preview.checkpoint.step} 步` : ''}。新轮次使用下面的目标和核对记录，完整聊天历史仍保留。</p>
       <label>续接目标、约束与验收条件<textarea aria-label="续接目标与约束" value={goal || ''} onChange={e => setGoal(e.target.value)} disabled={sending}/></label>
       <small>{(goal || '').length} / 16000 字符 · 请保留仍适用的限制和未完成事项。使用模型：{model || '未选择'}</small>
+      {!!references.length && <p>本轮附带 {references.length} 项文件引用，发送时会重新校验。</p>}
       {preview.requiresGoal && <p role="alert">历史要求过长或记录不完整，不能自动带入全部目标。请对照聊天历史，在上方明确整理本轮目标与约束后续接。</p>}
       <details open><summary>已核验记录与当前文件</summary>{preview.files.length ? <ul>{preview.files.map((f, i) => <li key={f.path}>{f.path} · 历史状态 {preview.checkpoint.files[i].state} · {f.state === 'unavailable' ? '当前无法读取' : f.state === 'missing' ? '当前不存在' : f.matchesCheckpoint ? '版本与记录一致' : '版本已变化，需重新读取'}</li>)}</ul> : <p>没有已记录的目标文件，继续时仍需先读取项目。</p>}</details>
       <details><summary>命令、失败和待办线索</summary><pre>{JSON.stringify({ commands: preview.checkpoint.commands, issues: preview.checkpoint.issues, unverifiedNotes: preview.checkpoint.notes }, null, 2)}</pre></details>

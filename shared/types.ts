@@ -123,7 +123,7 @@ export interface Api {
   gitStatus(projectId: string): Promise<GitStatus>;
   gitPatch(input: { projectId: string; path: string }): Promise<GitPatch>;
   continuationPreview(taskId: string): Promise<import('./continuation').ContinuationPreview>;
-  resumeTask(input: { taskId: string; runId: string; version: string; goal: string; model?: string; thinking?: ThinkingMode }): Promise<string>;
+  resumeTask(input: { taskId: string; runId: string; version: string; goal: string; model?: string; thinking?: ThinkingMode; references?: FileReference[] }): Promise<string>;
   commandInput(input: { taskId: string; runId: string; commandId: string; text: string }): Promise<void>;
   commandStop(input: { taskId: string; runId: string; commandId: string }): Promise<void>;
   commandResize(input: { taskId: string; runId: string; commandId: string; cols: number; rows: number }): Promise<void>;

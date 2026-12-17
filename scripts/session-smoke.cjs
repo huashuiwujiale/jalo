@@ -18,6 +18,7 @@ const { settingsSchema } = load('./shared/validation.ts');
 const { taskSummary, taskDetail, changeView } = load('./shared/task-wire.ts');
 const { filterTasks, pageTaskEvents } = load('./shared/task-history.ts');
 const projectFiles = load('./engine/project-files.ts');
+const { prepareContinuation } = load('./engine/continuation.ts');
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'jalo-session-ui-'));
 app.setPath('userData', path.join(home, 'profile'));
 const session = new SessionStore(path.join(home, 'ui-session.json'));
@@ -26,6 +27,7 @@ const makeTask=(id,projectId)=>({id,projectId,title:id===t?'任务 A':'任务 B'
 const state={projects:[{id:p,name:'A',path:'/fixture/a'},{id:q,name:'B',path:'/fixture/b'}],tasks:[makeTask(t,p),makeTask(u,q)],settings:{...defaults,model:'mock'}};
 let thinkingSupported=true;
 const submittedInputs=[];
+const resumedInputs=[];
 const markdownCode='  const text = "<tag> & data";\n'+'  // '+ 'long-code '.repeat(90)+'\n';
 const markdownText='# Markdown 验收\n\n**重点说明**和 `行内代码`。\n\n1. 读取\n2. 修改\n\n> 验收后再确认。\n\n```ts\n'+markdownCode+'```\n\n| 项目 | 状态 |\n| --- | --- |\n| 测试 | 通过 |\n\n- [x] 已完成\n\n[网页](https://example.com/docs) [禁止的链接](file:///etc/passwd)\n\n![图片](https://example.com/pixel)';
 state.tasks[0].events.find(event=>event.id==='event-46').text='# 用户原文\n**保持原样**';
@@ -72,6 +74,16 @@ ipcMain.handle('app:info',event=>{sender(event);return {version:load('./package.
 ipcMain.handle('models:list',event=>{sender(event);return [{key:'mock',name:'Mock',size:1,maxContext:16384,toolUse:true,...(thinkingSupported?{thinking:{default:true}}:{}),instances:[]}];});
 ipcMain.handle('settings:save',(event,input)=>{sender(event);state.settings=settingsSchema.parse(input);win.webContents.send('app:update',{sequence:++sequence,tasks:[],settings:state.settings});});
 ipcMain.handle('task:detail',(event,id)=>{sender(event);return taskDetail(state.tasks.find(task=>task.id===id),revisions.get(id)||0);});
+ipcMain.handle('task:continuation', (event, id) => {
+  sender(event);
+  const task = state.tasks.find(task => task.id === id);
+  return prepareContinuation(task, fixture(task.projectId).path, state.settings);
+});
+ipcMain.handle('task:resume', (event, input) => {
+  sender(event);
+  resumedInputs.push(input);
+  throw new Error('模拟续接引用版本已变化');
+});
 ipcMain.handle('task:summary',(event,id)=>{sender(event);return taskSummary(state.tasks.find(task=>task.id===id),revisions.get(id)||0);});
 const taskPageRequests=[];
 ipcMain.handle('tasks:page',(event,input)=>{
@@ -449,6 +461,15 @@ app.whenReady().then(async()=>{
   await js("document.querySelectorAll('.project-item')[0].click()");await waitFor("window.smokePrompt==='修改后的草稿 A'");await waitFor("document.querySelector('[aria-label=切换思考]')?.getAttribute('aria-pressed')==='false'");
   assert.match(await js("document.querySelector('.reference-chips').textContent"),/a.txt/);
   await waitFor("document.querySelector('[data-event-id=\"event-20\"]') && Math.abs(document.querySelector('[data-event-id=\"event-20\"]').getBoundingClientRect().top-document.querySelector('.conversation').getBoundingClientRect().top)<3");
+  await js("document.querySelector('.continuation-action').click()");
+  await waitFor("Array.from(document.querySelectorAll('.continuation-modal button')).some(button=>button.classList.contains('primary') && !button.disabled)");
+  assert.match(await js("document.querySelector('.continuation-modal').textContent"), /文件引用/);
+  await js("document.querySelector('.continuation-modal .primary').click()");
+  await waitFor("document.querySelector('.continuation-modal [role=alert]')?.textContent.includes('模拟续接引用版本已变化')");
+  assert.ok(resumedInputs.at(-1).references.some(reference => reference.projectId === p && reference.path === 'a.txt'));
+  await js("document.querySelector('.continuation-modal header button').click()");
+  assert.match(await js("document.querySelector('.reference-chips').textContent"), /a.txt/);
+  assert.equal(await js("window.smokePrompt"), '修改后的草稿 A');
   await js("document.querySelector('.new-task').click()");await waitFor("window.smokePrompt===''");
   await waitFor("document.querySelector('[aria-label=切换思考]')?.getAttribute('aria-pressed')==='true'");
   await js("document.querySelector('[aria-label=切换思考]').click()");
