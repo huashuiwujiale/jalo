@@ -166,7 +166,6 @@ export class ToolRegistry {
         const visible = matches.slice(0, 20).map(m => ({ startLine: m.startLine, endLine: m.endLine, source: m.source.slice(0, 1000), truncated: m.source.length > 1000 }));
         if (matches.length === 1 && matches[0].source.length <= 20000) {
           visible[0] = { startLine: matches[0].startLine, endLine: matches[0].endLine, source: matches[0].source, truncated: false };
-          this.seen.set(full, currentVersion);
           this.vueTargets.set(full, { version: currentVersion, selector: selectorKey, start: matches[0].start, end: matches[0].end });
         }
         result = JSON.stringify({ version: currentVersion, count: matches.length, candidates: visible, editable: this.vueTargets.has(full), message: matches.length === 1 ? '仅完整显示的唯一元素可以编辑；newText 为空可删除。' : '请按候选原文补充属性或 text，重新查找直至唯一匹配。' });
@@ -176,7 +175,7 @@ export class ToolRegistry {
         if (matches.length !== 1 || matches[0].start !== target.start || matches[0].end !== target.end) throw new EditMatchError(args.path, '元素不是唯一匹配，请收窄条件重新查找');
         const content = source.slice(0, target.start) + args.newText + source.slice(target.end);
         // Reuse all existing version, syntax, backup, checkpoint and write verification gates.
-        result = await this.write(args.path, { content }, 'edit_vue_element');
+        result = await this.write(args.path, { content, expectedVersion: target.version }, 'edit_vue_element');
         this.vueTargets.delete(full);
       }
     } else if (name === 'list_directory') {
@@ -261,7 +260,12 @@ export class ToolRegistry {
     let before: string | null = null;
     try { before = await this.read(full); } catch (e) { if (!isMissing(e)) throw e; }
     const beforeVersion = before === null ? undefined : hash(before);
-    if (this.seen.get(full) !== beforeVersion) throw new Error('文件尚未读取或被外部修改，请重新 read_file 后再编辑');
+    // Vue lookups only authorize editing the element they matched.
+    const expectedVersion = kind === 'edit_vue_element' ? args.expectedVersion : this.seen.get(full);
+    if (expectedVersion !== beforeVersion) {
+      const reader = kind === 'edit_vue_element' ? 'find_vue_elements' : 'read_file';
+      throw new Error(`文件尚未读取或被外部修改，请重新 ${reader} 后再编辑`);
+    }
     const edit = kind === 'edit_file' || kind === 'replace_lines';
     if (edit && before === null) throw new Error('文件不存在，请使用 write_file 创建');
     if (before !== null && (await fs.stat(full)).nlink > 1) throw new Error('不修改具有多个硬链接的文件');
@@ -388,6 +392,12 @@ export class ToolRegistry {
     this.changes.set(rel, change); this.options.emit({ type: 'change', change, checkpoint });
     return `已修改 ${rel}（${check.message}）\n${change.patch.slice(0, 12000)}`;
   }
+  private clearReadSnapshots() {
+    this.seen.clear();
+    this.vueTargets.clear();
+    this.readRanges.clear();
+    this.readCoverage.clear();
+  }
   private async command(command: string, cwd: string, tty = false, background = false) {
     if ((tty || background) && !this.options.managedCommand) throw new Error('当前运行环境不支持 PTY 或后台命令');
     const approval: Approval = { id: randomUUID(), command, cwd, timeout: background ? 86400 : this.options.timeout, ...(tty || background ? { tty: true, background } : {}) };
@@ -396,7 +406,7 @@ export class ToolRegistry {
     if (!approved) return '用户拒绝了该命令。未执行，不得尝试通过其他工具绕过。';
     await this.resolve(path.relative(this.root, cwd) || '.');
     if (tty || background) {
-      try { return await this.options.managedCommand!(approval); } finally { this.seen.clear(); this.readRanges.clear(); this.readCoverage.clear(); }
+      try { return await this.options.managedCommand!(approval); } finally { this.clearReadSnapshots(); }
     }
     const record: CommandSession = { id: randomUUID(), command, cwd, startedAt: Date.now(), status: 'running' };
     const log = this.options.commandDirectory ? new CommandOutputWriter(this.options.commandDirectory, record.id) : undefined;
@@ -424,7 +434,7 @@ export class ToolRegistry {
       const finalize = (code: number | null, signal: NodeJS.Signals | null) => {
         if (settled) return;
         settled = true;
-        append(stdout.end()); append(stderr.end()); cleanup(); this.seen.clear(); this.readRanges.clear(); this.readCoverage.clear();
+        append(stdout.end()); append(stderr.end()); cleanup(); this.clearReadSnapshots();
         try { log?.close(); } catch (error) { failure ??= error; }
         const tail = log ? log.tail : localTail;
         this.options.emit({ type: 'command', command: { ...record, status: signal || failure || this.options.signal.aborted ? 'interrupted' : 'completed', endedAt: Date.now(), exitCode: code ?? undefined, timedOut, totalBytes, outputBytes: log?.bytes, outputTruncated: log?.truncated, tail } });

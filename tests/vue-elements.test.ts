@@ -44,6 +44,30 @@ test('ambiguous matches, stale snapshots and invalid replacements cannot write',
     await assert.rejects(f.tools.execute('edit_vue_element', { path: 'page.vue', selector, expectedVersion: unique.version, newText: '' }), /更改/);
   } finally { await f.cleanup(); }
 });
+test('a Vue lookup does not refresh an earlier read for ordinary edits', async () => {
+  const f = await fixture();
+  const file = path.join(f.root, 'page.vue');
+  const read = { path: 'page.vue', startLine: 5, lines: 1 };
+  const replace = { path: 'page.vue', startLine: 5, endLine: 5, newText: '      @click="handleSave"' };
+  try {
+    await f.tools.execute('read_file', read);
+    const external = source.replace('@click="handleAdd"', '@click="handleAdd" :loading="saving"');
+    await fs.writeFile(file, external);
+    const exportButton = { tag: 'el-button', attributes: { '@click': 'handleExport' } };
+    const located = JSON.parse(await f.tools.execute('find_vue_elements', { path: 'page.vue', selector: exportButton }));
+    assert.equal(located.editable, true);
+
+    await assert.rejects(f.tools.execute('replace_lines', replace), /外部修改.*read_file/);
+    await assert.rejects(f.tools.execute('edit_file', {
+      path: 'page.vue', startLine: 5, endLine: 5, oldText: 'handleAdd', newText: 'handleSave',
+    }), /外部修改.*read_file/);
+    assert.equal(await fs.readFile(file, 'utf8'), external);
+
+    await f.tools.execute('read_file', read);
+    await f.tools.execute('replace_lines', { ...replace, newText: '      @click="handleSave" :loading="saving"' });
+    assert.equal(await fs.readFile(file, 'utf8'), external.replace('handleAdd', 'handleSave'));
+  } finally { await f.cleanup(); }
+});
 test('Vue selectors match literal directives and nested elements; reject unsupported templates', () => {
   assert.equal(findVueElements(source, { tag: 'el-button', attributes: { 'v-hasPermi': "['sale:voucher:add']" }, text: '新增' }).length, 1);
   assert.equal(findVueElements(source, { tag: 'el-button', text: '不存在' }).length, 0);
