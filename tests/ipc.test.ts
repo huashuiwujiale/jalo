@@ -16,7 +16,7 @@ import { Store, taskSaveDelay } from '../electron/store';
 import { streamDelay } from '../electron/ipc-updates';
 import { MessagePatchSender } from '../shared/worker-wire';
 const require = createRequire(import.meta.url);
-test('main IPC creates linked runs, persists checkpoints before acknowledgement, validates references and gates rollback', async () => {
+test('main IPC creates linked runs, persists checkpoints before acknowledgement, validates references and gates rollback', async t => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(),'jalo-ipc-'));
   const root=path.join(home,'sample');await fs.mkdir(root);await fs.writeFile(path.join(root,'a.txt'),'old');
   const handlers = new Map<string,Function>(), workers:any[]=[]; let window:any, userData='', fatal:any;
@@ -420,6 +420,49 @@ test('main IPC creates linked runs, persists checkpoints before acknowledgement,
     await invoke('task:stop',followTask);stopWorker.emit('message',{type:'done',status:'completed',runId:resumedContext.currentRunId});
     await new Promise(r=>setTimeout(r,20));assert.equal(workers.length,countBeforeStop);assert.equal((await invoke('task:detail',followTask)).status,'cancelled');assert.equal((await invoke('task:detail',followTask)).followups.length,1);
 
+    // Pause submit after it has loaded the task, while it validates the project files.
+    function pauseFollowupValidation() {
+      let reached!: () => void, release!: () => void;
+      const entered = new Promise<void>(resolve => { reached = resolve; });
+      const pending = new Promise<void>(resolve => { release = resolve; });
+      const realpath = fs.realpath;
+      const mock = t.mock.method(fs, 'realpath', async (directory: Parameters<typeof fs.realpath>[0]) => {
+        if (directory === project.path) {
+          mock.mock.restore();
+          reached();
+          await pending;
+        }
+        return realpath(directory);
+      });
+      return { entered, release };
+    }
+    const manualId = (await invoke('task:detail', followTask)).followups[0].id;
+    const beforeManual = workers.length;
+    const manualGate = pauseFollowupValidation();
+    const sending = invoke('task:followup-run', { taskId: followTask, id: manualId });
+    try {
+      await manualGate.entered;
+      await invoke('task:followup-cancel', { taskId: followTask, id: manualId });
+    } finally { manualGate.release(); }
+    await assert.rejects(sending, /追加要求已取消/);
+    assert.equal(workers.length, beforeManual);
+    assert.equal((await invoke('task:detail', followTask)).currentRunId, resumedContext.currentRunId);
+
+    const autoTask = await invoke('task:submit', { projectId: project.id, prompt: '自动发送取消检查' });
+    const autoWorker = workers.at(-1), autoRun = (await invoke('task:detail', autoTask)).currentRunId;
+    const removed = await invoke('task:followup', { taskId: autoTask, prompt: '取消这条', kind: 'queue' });
+    await invoke('task:followup', { taskId: autoTask, prompt: '发送下一条', kind: 'queue' });
+    const autoGate = pauseFollowupValidation();
+    try {
+      autoWorker.emit('message', { type: 'done', status: 'completed', runId: autoRun });
+      await autoGate.entered;
+      await invoke('task:followup-cancel', { taskId: autoTask, id: removed });
+    } finally { autoGate.release(); }
+    for (let i = 0; i < 50 && workers.at(-1) === autoWorker; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    const autoResult = await invoke('task:detail', autoTask);
+    assert.deepEqual(autoResult.runs.map((run: any) => run.input), ['自动发送取消检查', '发送下一条']);
+    assert.ok(!autoResult.events.some((event: any) => event.text === '取消这条' || event.text.includes('追加要求尚未开始')));
+    workers.at(-1).emit('message', { type: 'done', status: 'completed', runId: autoResult.currentRunId });
 
     // Ollama per-chat overrides retain provider and endpoint in queued configuration.
     await invoke('settings:save',{...defaults,provider:'ollama',baseUrl:'http://127.0.0.1:11434',model:''});

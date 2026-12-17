@@ -176,6 +176,8 @@ function idleRequired() {
   if (modelOperation || tasks.some(t => busyStatuses.includes(t.status))) throw new Error('请先停止或完成运行中和排队中的任务，再调整模型或设置');
 }
 function killProcesses(pids: Set<number>) { for (const pid of pids) { try { process.kill(-pid, 'SIGKILL'); } catch {} } }
+class FollowupUnavailableError extends Error {}
+
 function finish(task: Task, status: Task['status'], error?: string, reason?: StopReason) {
   if (!active || active.task.id !== task.id) return;
   const previous = active;
@@ -186,16 +188,25 @@ function finish(task: Task, status: Task['status'], error?: string, reason?: Sto
   diagnostics.record({ event: 'task_finished', taskId: task.id, runId: task.currentRunId, status, ...(error ? { errorCategory: errorCategory(error) } : {}) });
   active = undefined; configs.delete(task.id); previous.worker.kill();
   try { persist(task); } catch { return; }
+  const completedRunId = task.currentRunId;
   setImmediate(async () => {
     if (!quitting && !storageFailed && status === 'completed' && task.followups?.length) {
-      try { await runFollowup(task.id, task.followups[0].id); }
-      catch (error) {
+      try {
+        while (!quitting && !storageFailed) {
+          const latest = readTask(task.id), next = latest.followups?.[0];
+          if (!next || latest.currentRunId !== completedRunId || latest.status !== 'completed' || latest.archivedAt) break;
+          try {
+            await runFollowup(task.id, next.id);
+            break;
+          } catch (error) {
+            if (!(error instanceof FollowupUnavailableError)) throw error;
+          }
+        }
+      } catch (error) {
         if (quitting) return;
-        try {
-          const latest = readTask(task.id);
-          if (latest.followups?.length) { latest.events.push({ id: randomUUID(), at: Date.now(), kind: 'notice', text: `追加要求尚未开始：${(error as Error).message}，请手动继续。` }); try { persist(latest); } catch {} }
-        } finally { releaseTasks(); }
-      }
+        const latest = readTask(task.id);
+        if (latest.followups?.length) { latest.events.push({ id: randomUUID(), at: Date.now(), kind: 'notice', text: `追加要求尚未开始：${(error as Error).message}，请手动继续。` }); try { persist(latest); } catch {} }
+      } finally { releaseTasks(); }
     }
     pump();
   });
@@ -205,7 +216,7 @@ async function runFollowup(taskId: string, id: string) {
   try {
     task = readTask(taskId);
     next = task.followups?.find(f => f.id === id);
-    if (!next) throw new Error('追加要求不存在或已生效');
+    if (!next) throw new FollowupUnavailableError('追加要求不存在或已生效');
     if (busyStatuses.includes(task.status)) throw new Error('请等待当前任务结束');
   } finally { releaseTasks(); }
   return submitTask({ taskId, projectId: task.projectId, prompt: next.prompt, mode: next.mode, model: next.model, thinking: next.thinking, ...(next.reviewRunId ? { reviewRunId: next.reviewRunId } : {}), ...(next.gitReview ? { gitReview: next.gitReview } : {}) }, id);
@@ -620,6 +631,10 @@ function registerApi() {
     if (quitting) throw new Error('应用正在退出，不能启动新任务');
     if (modelOperation) throw new Error('模型正在加载或卸载，请稍后创建任务');
     if (evaluation.busy) throw new Error('模型能力实测正在运行，请结束实测后提交任务');
+    // Cancellation can remove the request while the project file checks are awaiting I/O.
+    if (followupId && !task?.followups?.some(item => item.id === followupId)) {
+      throw new FollowupUnavailableError('追加要求已取消');
+    }
     if (!task) {
       task = { id: randomUUID(), projectId: input.projectId, title: input.prompt.slice(0, 50), model: config.model, status: 'queued', createdAt: Date.now(), messages: [], events: [], changes: [] };
     }
@@ -654,7 +669,7 @@ function registerApi() {
     configs.set(task.id, config); persist(task); diagnostics.record({ event: 'task_queued', taskId: task.id, runId: run.id }); pump(); return task.id;
     } finally { projectLocks.delete(input.projectId); releaseTasks(); }
   };
-  register('task:submit', submitTask);
+  register('task:submit', (raw: unknown) => submitTask(raw));
   register('task:continuation', async (raw: unknown) => {
     let lockedProjectId: string | undefined;
     try {
