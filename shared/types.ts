@@ -46,7 +46,7 @@ export interface SubmitInput { thinking?: ThinkingMode; continuation?: { runId: 
 export interface RollbackPreview { token: string; patch: string; path: string; createsRecoveryCopy: boolean }
 export interface Change { path: string; before: string | null; after: string; patch: string }
 export interface Approval { tty?: boolean; background?: boolean; id: string; command: string; cwd: string; timeout: number }
-export interface Event { id: string; at: number; kind: 'message' | 'tool' | 'output' | 'notice' | 'error'; text: string; role?: string; runId?: string; toolCallId?: string; toolPhase?: 'call' | 'result' | 'error' }
+export interface Event { id: string; at: number; kind: 'message' | 'tool' | 'output' | 'notice' | 'error'; text: string; role?: string; incomplete?: true; runId?: string; toolCallId?: string; toolPhase?: 'call' | 'result' | 'error' }
 export interface EventPage { events: Event[]; start: number; hasMore: boolean; total: number }
 export type EventCursor =
   | { before?: string; after?: never; around?: never }

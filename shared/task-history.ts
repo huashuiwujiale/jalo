@@ -64,7 +64,7 @@ export function taskHistorySnapshot(task: Task): Task {
 export function recoverPlanText(task: Task, run: Run): string | undefined {
   const events = task.events.filter(e => e.runId === run.id);
   const reply = events.findLastIndex(e => e.kind === 'message' && e.role === 'assistant');
-  if (reply < 0 || !events[reply].text.trim()) return undefined;
+  if (reply < 0 || events[reply].incomplete || !events[reply].text.trim()) return undefined;
   const after = events.slice(reply + 1);
   if (after.some(e => e.kind === 'tool' || e.kind === 'error')) return undefined;
   return after.some(e => e.kind === 'notice' && e.text === legacyNoChangeNotice) ? events[reply].text : undefined;

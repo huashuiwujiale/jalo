@@ -204,6 +204,8 @@ test('main IPC creates linked runs, persists checkpoints before acknowledgement,
     let historyPage=await invoke('task:events',{taskId}), loadedEvents=historyPage.events;
     while(historyPage.hasMore){historyPage=await invoke('task:events',{taskId,before:historyPage.events[0].id});loadedEvents=[...historyPage.events,...loadedEvents];}
     assert.equal(loadedEvents.length,historyTask.eventCount);assert.equal(loadedEvents[0].role,'user');
+    assert.deepEqual(loadedEvents.filter((event: any) => event.role === 'assistant').map((event: any) => [event.text, event.incomplete]),
+      [['临时思路，不应成为执行计划', undefined]]);
     const directPage=await invoke('task:events',{taskId,around:loadedEvents[250].id});
     assert.equal(directPage.start,200);assert.deepEqual(directPage.events,loadedEvents.slice(200,300));
     const nextPage=await invoke('task:events',{taskId,after:directPage.events.at(-1).id});
@@ -403,6 +405,34 @@ test('main IPC creates linked runs, persists checkpoints before acknowledgement,
     const gapDb=new DatabaseSync(path.join(userData,'local-code.sqlite'),{readOnly:true});
     const gapStored=JSON.parse(String(gapDb.prepare('SELECT data FROM tasks WHERE id=?').get(gapId)!.data));
     assert.equal(gapStored.messages.length,1);assert.equal(gapStored.messages[0].content,'message protocol gap');gapDb.close();
+    const partialTask = await invoke('task:submit', { projectId: project.id, prompt: '生成一份计划', mode: 'plan' });
+    const partialWorker = workers.at(-1), partialRun = (await invoke('task:detail', partialTask)).currentRunId;
+    const partialText = '下一步：这段正文尚未完结';
+    partialWorker.emit('message', { type: 'delta', runId: partialRun, text: partialText });
+    partialWorker.emit('message', { type: 'done', status: 'failed', runId: partialRun, stopReason: 'output', error: '模型输出达到上限' });
+    const partialDetail = await invoke('task:detail', partialTask);
+    assert.equal(partialDetail.status, 'failed');
+    assert.equal(partialDetail.runs.at(-1).hasPlan, false);
+    assert.equal(partialDetail.stream.ended, true);
+    const partialPage = await invoke('task:events', { taskId: partialTask });
+    const assistantEvents = partialPage.events.filter((event: any) => event.role === 'assistant');
+    assert.equal(assistantEvents.length, 1);
+    const [partialMessage] = assistantEvents;
+    assert.equal(partialMessage.text, partialText);
+    assert.equal(partialMessage.incomplete, true);
+    assert.equal(partialMessage.runId, partialRun);
+    assert.deepEqual((await invoke('task:continuation', partialTask)).checkpoint.notes, []);
+    await invoke('task:submit', { projectId: project.id, taskId: partialTask, prompt: '重新生成', mode: 'plan' });
+    await new Promise(resolve => setImmediate(resolve));
+    const retryPartial = workers.at(-1), retryPartialInput = retryPartial.sent.find((message: any) => message.type === 'start').input;
+    assert.ok(retryPartialInput.messages.every((message: any) => message.content !== partialText));
+    retryPartial.emit('message', { type: 'delta', runId: retryPartialInput.run.id, text: '手动停止前的正文' });
+    await invoke('task:stop', partialTask);
+    retryPartial.emit('message', { type: 'done', runId: retryPartialInput.run.id, status: 'cancelled' });
+    const stoppedReply = (await invoke('task:events', { taskId: partialTask })).events.at(-1);
+    assert.equal(stoppedReply.text, '手动停止前的正文');
+    assert.equal(stoppedReply.incomplete, true);
+
     const followTask = await invoke('task:submit',{projectId:project.id,prompt:'完成后追加',mode:'plan',thinking:'off'});
     const followWorker=workers.at(-1), followRun=(await invoke('task:detail',followTask)).currentRunId;
     await invoke('task:followup',{taskId:followTask,prompt:'这是自动开始的下一轮',kind:'queue'});
@@ -618,8 +648,18 @@ test('main IPC creates linked runs, persists checkpoints before acknowledgement,
     assert.equal(chatResult.approval, undefined);
     assert.match(chatResult.error, /无项目对话不能使用项目工具/);
     await fs.writeFile(path.join(root,'a.txt'),'review while closing');
+    const closingChat = await invoke('task:submit', { projectId: '', taskId: chat, prompt: '退出前的轮次' });
+    const closingRun = (await invoke('task:detail', closingChat)).currentRunId;
+    workers.at(-1).emit('message', { type: 'delta', runId: closingRun, text: '退出前已收到的正文' });
     const closingTarget=await invoke('git:patch',{projectId:project.id,path:'a.txt'}), beforeClosing=workers.length;
     const closingSubmit=invoke('task:submit',{projectId:project.id,prompt:'must not start during exit',mode:'review',gitReview:{path:'a.txt',version:closingTarget.version}});
     app.emit('before-quit');await assert.rejects(closingSubmit,/正在退出/);assert.equal(workers.length,beforeClosing);
+    const closedDb = new DatabaseSync(path.join(userData, 'local-code.sqlite'), { readOnly: true });
+    try {
+      const row = closedDb.prepare('SELECT data FROM task_events WHERE task_id=? ORDER BY seq DESC LIMIT 1').get(closingChat);
+      const reply = JSON.parse(String(row!.data));
+      assert.equal(reply.text, '退出前已收到的正文');
+      assert.equal(reply.incomplete, true);
+    } finally { closedDb.close(); }
   } finally { failWrites=false;Store.prototype.flush=originalFlush;Store.prototype.task=originalTask;Store.prototype.tasks=originalTasks;Store.prototype.detail=originalDetail;Module._load=original;app.emit('before-quit');await fs.rm(home,{recursive:true,force:true}); }
 });

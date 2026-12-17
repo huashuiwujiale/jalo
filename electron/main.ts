@@ -178,9 +178,16 @@ function idleRequired() {
 function killProcesses(pids: Set<number>) { for (const pid of pids) { try { process.kill(-pid, 'SIGKILL'); } catch {} } }
 class FollowupUnavailableError extends Error {}
 
+function recordIncompleteReply(task: Task) {
+  const reply = replies.snapshot(task.id);
+  if (!reply || reply.ended || reply.runId !== task.currentRunId || !reply.text.trim()) return;
+  task.events.push({ id: randomUUID(), at: Date.now(), kind: 'message', role: 'assistant',
+    incomplete: true, runId: reply.runId, text: reply.text });
+}
 function finish(task: Task, status: Task['status'], error?: string, reason?: StopReason) {
   if (!active || active.task.id !== task.id) return;
   const previous = active;
+  if (status !== 'completed') recordIncompleteReply(task);
   replies.end(task.id);
   clearTimeout(previous.timer); killProcesses(previous.pids); commands.stopTask(task.id, false);
   task.status = status; task.error = error; task.approval = undefined;
@@ -792,6 +799,7 @@ else {
   app.on('window-all-closed', () => app.quit());
   app.on('before-quit', () => {
     if (quitting) return; quitting = true;
+    if (active) recordIncompleteReply(active.task);
     updates.dispose(); replies.dispose();
     fileNameIndex.clear();
     if(store)closingProjectIds = store.projects(true).map(p=>p.id);

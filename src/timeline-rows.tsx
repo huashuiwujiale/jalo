@@ -10,6 +10,7 @@ import { capturePosition, eventIds, restorePosition } from './session-scroll';
 import type { SessionView } from '../shared/session';
 const EventRow = React.memo(function EventRow({ event: e }: { event: Event }) {
   return e.kind === 'message' ? <article data-event-id={e.id} className={`message ${e.role}`}><div className="message-author">{e.role === 'user' ? <span className="avatar user-avatar">你</span> : <span className="avatar assistant-avatar"><Code2 size={15}/></span>}<strong>{e.role === 'user' ? '你' : 'Jalo'}</strong>
+    {e.incomplete && <span className="status-tag">未完成</span>}
     <CopyButton label="复制消息" text={e.text}/>
   </div><div className="message-text">{e.role === 'assistant' ? <Markdown text={e.text}/> : e.text}</div></article>
     : e.kind === 'output' ? null : e.kind === 'notice' ? <div data-event-id={e.id} className="progress-line"><span/>{e.text}</div>

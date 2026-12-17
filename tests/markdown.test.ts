@@ -51,12 +51,15 @@ test('timeline renders only assistant messages as Markdown; user input and tool 
     { id: 'user', at: 1, kind: 'message', role: 'user', text: '# 用户原文\n<script>data</script>' },
     { id: 'assistant', at: 2, kind: 'message', role: 'assistant', text: '# 助手回复\n\n**完成**' },
     { id: 'tool', at: 3, kind: 'error', text: '# 错误原文\n**细节**' },
+    { id: 'partial', at: 4, kind: 'message', role: 'assistant', incomplete: true, text: '## 保留的回复' },
   ];
   const html = renderToStaticMarkup(React.createElement(TimelineRows, { events, busy: false, waiting: false }));
   assert.match(html, /# 用户原文\n&lt;script&gt;data&lt;\/script&gt;/);
   assert.match(html, /<h1>助手回复<\/h1>/); assert.match(html, /<strong>完成<\/strong>/);
   assert.match(html, /<pre># 错误原文\n\*\*细节\*\*<\/pre>/);
   assert.doesNotMatch(html, /<h1>用户原文|<h1>错误原文/);
+  assert.match(html, /data-event-id="partial".*?>未完成<.*?aria-label="复制消息".*?<h2>保留的回复<\/h2>/s);
+  assert.equal(html.match(/>未完成</g)?.length, 1);
 });
 
 test('active restored streams and saved plans use the same Markdown renderer', () => {
