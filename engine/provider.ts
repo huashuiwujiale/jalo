@@ -27,15 +27,14 @@ export class HttpModelProvider {
         headers: { 'Content-Type': 'application/json', ...(this.settings.token ? { Authorization: `Bearer ${this.settings.token}` } : {}) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
-      // 流式请求在收到响应头后释放首字节定时器，后续交由 readStream 按 chunk 空闲超时保护长推理。
-      if (stream) clearTimeout(timer);
       if (!response.ok) {
         clearTimeout(timer);
-        let detail = (await response.text()).slice(0, 1500);
-        if (this.settings.token) detail = detail.split(this.settings.token).join('[令牌已隐藏]');
+        const detail = await this.readErrorDetail(response, Math.min(timeout, 5000), signal);
         const hint = response.status === 401 ? '访问令牌不正确。' : response.status === 404 ? (this.serviceName === 'LM Studio' ? '请使用提供 /api/v1/models 的 LM Studio 版本。' : '请检查 Ollama 服务地址、模型名称及版本。') : '';
         throw new Error(`${this.serviceName} HTTP ${response.status}：${hint}${detail}`);
       }
+      // 流式请求在收到响应头后释放首字节定时器，后续交由 readStream 按 chunk 空闲超时保护长推理。
+      if (stream) clearTimeout(timer);
       return response;
     } catch (error) {
       clearTimeout(timer);
@@ -43,6 +42,34 @@ export class HttpModelProvider {
       if (timedOut) throw new Error(`${this.serviceName} 请求超时，请检查模型或降低上下文长度`);
       if (error instanceof TypeError) throw new Error(`无法连接 ${this.serviceName}，请启动本地服务器并检查服务地址`);
       throw error;
+    }
+  }
+  private async readErrorDetail(response: Response, timeout: number, signal?: AbortSignal) {
+    if (!response.body) return '';
+    const deadline = AbortSignal.timeout(timeout);
+    const bodySignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    const reader = response.body.getReader(), decoder = new TextDecoder();
+    let detail = '', bytes = 0;
+    try {
+      for (;;) {
+        const chunk = await this.readNextChunk(reader, bodySignal);
+        if (chunk.done) {
+          detail += decoder.decode();
+          // 完整脱敏后再截取显示内容，避免令牌恰好跨过显示上限。
+          if (this.settings.token) detail = detail.split(this.settings.token).join('[令牌已隐藏]');
+          return detail.slice(0, 1500);
+        }
+        bytes += chunk.value.byteLength;
+        if (bytes > 8192) return '错误正文超过大小限制。';
+        detail += decoder.decode(chunk.value, { stream: true });
+      }
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (deadline.aborted || (error instanceof Error && error.name === 'TimeoutError')) return '读取错误正文超时。';
+      return '错误正文读取中断。';
+    } finally {
+      void reader.cancel().catch(() => {});
+      reader.releaseLock();
     }
   }
   private readNextChunk(reader: ReadableStreamDefaultReader<Uint8Array>, signal: AbortSignal) {

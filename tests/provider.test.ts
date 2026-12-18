@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LMStudioProvider } from '../engine/provider';
+import { HttpModelProvider, LMStudioProvider } from '../engine/provider';
 import { defaults } from '../shared/types';
 import { settingsSchema } from '../shared/validation';
 const frame = (delta: unknown, finish_reason: string | null = null) => `data: ${JSON.stringify({ choices: [{ delta, finish_reason }] })}\n\n`;
@@ -86,8 +86,58 @@ test('connection, auth and loading errors are actionable', async () => {
   await assert.rejects(offline.list(), /启动本地服务器/);
   const auth = new LMStudioProvider({ ...defaults, token: 'secret-token' }, (async () => new Response('secret-token', { status: 401 })) as typeof fetch);
   await assert.rejects(auth.list(), error => { assert.match((error as Error).message, /访问令牌/); assert.doesNotMatch((error as Error).message, /secret-token/); return true; });
+  const split = new LMStudioProvider({ ...defaults, token: 'test-credential' }, async () => new Response('x'.repeat(1496) + 'test-credential', { status: 401 }));
+  await assert.rejects(split.list(), error => { assert.doesNotMatch((error as Error).message, /test/); return true; });
   const load = new LMStudioProvider(defaults, (async () => new Response('out of memory', { status: 500 })) as typeof fetch);
   await assert.rejects(load.load('m', 4096), /out of memory/);
+});
+
+class TestHttpProvider extends HttpModelProvider {
+  errorResponse(signal?: AbortSignal, stream = false) {
+    return this.request('/error', undefined, signal, 30, stream);
+  }
+}
+
+test('HTTP errors keep their status when the body stalls, exceeds the byte limit or is cancelled', async () => {
+  for (const stream of [false, true]) {
+    let cancelled = false;
+    const provider = new TestHttpProvider(defaults, async () => new Response(new ReadableStream({
+      cancel() { cancelled = true; },
+    }), { status: 500 }));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const outcome = await Promise.race([
+        provider.errorResponse(undefined, stream).then(() => 'unexpected success', error => error.message),
+        new Promise<string>(resolve => { timer = setTimeout(() => resolve('body still pending'), 500); }),
+      ]);
+      assert.match(outcome, /HTTP 500.*超时/);
+      assert.equal(cancelled, true);
+    } finally { clearTimeout(timer); }
+  }
+
+  let oversizedCancelled = false;
+  const oversized = new TestHttpProvider(defaults, async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new Uint8Array(9000).fill(65)); },
+    cancel() { oversizedCancelled = true; },
+  }), { status: 500 }));
+  await assert.rejects(oversized.errorResponse(), error => {
+    assert.match((error as Error).message, /HTTP 500.*超过/);
+    assert.doesNotMatch((error as Error).message, /AAAA/);
+    return true;
+  });
+  assert.equal(oversizedCancelled, true);
+
+  const controller = new AbortController();
+  let responseReady!: () => void;
+  const received = new Promise<void>(resolve => { responseReady = resolve; });
+  const waiting = new TestHttpProvider(defaults, async () => {
+    responseReady();
+    return new Response(new ReadableStream(), { status: 500 });
+  });
+  const abortable = waiting.errorResponse(controller.signal);
+  await received;
+  controller.abort();
+  await assert.rejects(abortable, /任务已停止/);
 });
 
 test('only explicitly switchable reasoning models expose a composer toggle capability', async () => {
