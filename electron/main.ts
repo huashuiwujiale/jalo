@@ -22,7 +22,7 @@ import { DiagnosticLog, diagnosticReport, errorCategory, saveDiagnosticReport } 
 import { SettingsService } from './settings-service';
 import { createProvider } from '../engine/providers';
 import { modelServiceKey } from '../shared/model-service';
-import { referenceSchema, submitSchema, taskAttachmentSchema, taskProjectSchema, thinkingSchema } from '../shared/validation';
+import { referenceSchema, submitSchema, taskAttachmentSchema, taskProjectSchema, taskPromptSchema, thinkingSchema } from '../shared/validation';
 import { linkedPlanContext, pageTaskEvents } from '../shared/task-history';
 import { changeView, markUnverifiedWrites, searchTaskIds, taskDetail, taskSummary } from '../shared/task-wire';
 import { ReplyStream, UpdateBatch } from './ipc-updates';
@@ -688,7 +688,7 @@ function registerApi() {
     } finally { if (lockedProjectId) projectLocks.delete(lockedProjectId); releaseTasks(); }
   });
   register('task:resume', async (raw: unknown) => {
-    const input = z.object({ taskId: uuid, runId: uuid, version: z.string().regex(/^[a-f0-9]{64}$/), goal: z.string().trim().min(1).max(16000), thinking: thinkingSchema.optional(), model: z.string().min(1).max(300).optional(), references: z.array(referenceSchema).max(8).optional() }).strict().parse(raw);
+    const input = z.object({ taskId: uuid, runId: uuid, version: z.string().regex(/^[a-f0-9]{64}$/), goal: taskPromptSchema, thinking: thinkingSchema.optional(), model: z.string().min(1).max(300).optional(), references: z.array(referenceSchema).max(8).optional() }).strict().parse(raw);
     try {
     const task = readTask(input.taskId), run = currentRun(task);
     if (!run || run.id !== input.runId) throw new Error('续接目标已变化，请重新查看摘要');
@@ -698,7 +698,7 @@ function registerApi() {
   });
 
   register('task:followup', (raw: unknown) => {
-    const input = z.object({ taskId: uuid, prompt: z.string().trim().min(1).max(16000), kind: z.enum(['queue','steer']) }).strict().parse(raw);
+    const input = z.object({ taskId: uuid, prompt: taskPromptSchema, kind: z.enum(['queue','steer']) }).strict().parse(raw);
     try {
       const task = readTask(input.taskId), run = currentRun(task);
       if (!busyStatuses.includes(task.status) || run?.progress?.phase === 'stopping') throw new Error('当前任务已结束或正在停止，请直接发送新要求');

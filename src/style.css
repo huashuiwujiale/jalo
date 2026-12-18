@@ -77,6 +77,7 @@ button,select{-webkit-app-region:no-drag}
 .shortcut{color:var(--muted);font-size:10px}
 .composer-caption{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);padding:11px 4px 0}
 .composer-caption span{margin-left:auto;color:var(--muted);font-size:10px}
+.composer-limit{margin:7px 4px 0;color:var(--warning);font-size:12px}
 .inspector{background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;min-width:0}
 .inspector>header{height:62px;min-height:62px;display:flex;align-items:center;justify-content:space-between;padding:0 21px;font-size:11px;color:var(--body);-webkit-app-region:drag}
 .inspector-counter{font-size:11px;color:var(--muted)}

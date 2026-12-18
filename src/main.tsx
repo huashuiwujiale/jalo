@@ -26,6 +26,7 @@ import { QuickPalette, type QuickItem } from './quick-palette';
 import { shortcut, type Scope } from './quick-search';
 import { PanelToggle, usePanels, WorkspaceLayout } from './workspace-layout';
 import { emptySession, emptyView, maxDraftLength, rememberView, restoreView, viewKey, type SessionView } from '../shared/session';
+import { maxPromptLength } from '../shared/validation';
 import { capturePosition, restorePosition, rememberExpanded } from './session-scroll';
 import { useEventHistory } from './event-history';
 import { HistoryControls, PlanActions } from './history-controls';
@@ -141,6 +142,8 @@ function App() {
   const outgoingPrompt = !isBusy && gitReview?.template
     ? [gitReview.template, ...(prompt.trim() ? ['补充审查要求\n' + prompt] : [])].join('\n\n')
     : prompt;
+  const promptLength = outgoingPrompt.trim().length;
+  const promptTooLong = promptLength > maxPromptLength;
   const addSuggestion = (template: string) => {
     const next = prompt ? prompt + '\n\n' + template : template;
     if (next.length > maxDraftLength) { setError('草稿已接近长度上限，无法追加建议。'); return; }
@@ -248,7 +251,7 @@ function App() {
   };
   const addProject = async () => { if(sending)return;setSending(true);try { const p = await api.addProject(); if (p) { const snapshot=await api.snapshot();setState(current => current.sequence > snapshot.sequence ? current : snapshot);openView(restoreView(sessions.current,snapshot,{projectId:p.id,taskId:sessions.current.projectTasks[p.id] || ''})); } } catch (e) { fail(e); } finally {setSending(false);} };
   const submit = async (planRunId?: string) => {
-    if ((!outgoingPrompt.trim() && !planRunId) || sending || referencePending) return;
+    if ((!planRunId && (!promptLength || promptTooLong)) || sending || referencePending) return;
     if (isBusy && task) {
       setSending(true); setError('');
       try { await api.addFollowup({ taskId: task.id, prompt, kind: 'queue' }); setPrompt(''); } catch (error) { fail(error); } finally { setSending(false); }
@@ -412,7 +415,8 @@ function App() {
           {state.projects.map(p => <option key={p.id} value={p.id}>{state.projects.filter(other => other.name === p.name).length > 1 ? `${p.name} — ${p.path}` : p.name}</option>)}
         </select><ChevronDown size={12}/></label><div className="composer-actions">
           <ContextMeter key={`context:${viewKey(projectId, taskId)}`} usage={contextRun?.contextUsage} running={isBusy} nextLimit={nextContextLimit} draft={outgoingPrompt}/>
-          <ModelSelector key={`${projectId}:${taskId}`} api={api} value={model} defaultModel={state.settings.model} service={modelService} requireTools={!!project} disabled={sending || composerLocked || isBusy || !!evaluating} onChange={setModel} onValidation={setModelValidation} settings={() => setSettingsOpen('models')}/>{thinkingCapability && <button type="button" className="composer-thinking" aria-label="切换思考" aria-pressed={thinkingOn} disabled={sending || composerLocked || isBusy || !!evaluating} title="切换本聊天的思考模式；下次发送生效，运行中的任务保持不变" onClick={() => setThinking(thinkingOn ? 'off' : 'on')}>思考{thinkingOn ? '开' : '关'}</button>}{isBusy ? <><button className="send" aria-label="追加到队列" title="追加到队列" disabled={sending || composerLocked || !prompt.trim()} onClick={() => void submit()}>{sending ? <LoaderCircle size={16} className="spin"/> : <ArrowUp size={16}/>}</button><button className="send stop" aria-label="停止任务" onClick={() => api.stop(selected!.id).catch(fail)}><Square size={14}/></button></> : <><span className="shortcut" title="回车发送，⌘＋回车换行">⌘ ↵ 换行</span><button className="send" aria-label="发送任务" disabled={!outgoingPrompt.trim() || sending || referencePending || invalidReferences || composerLocked} onClick={() => submit()}>{sending ? <LoaderCircle size={18} className="spin"/> : <ArrowUp size={19}/>}</button></>}</div></div></div>
+          <ModelSelector key={`${projectId}:${taskId}`} api={api} value={model} defaultModel={state.settings.model} service={modelService} requireTools={!!project} disabled={sending || composerLocked || isBusy || !!evaluating} onChange={setModel} onValidation={setModelValidation} settings={() => setSettingsOpen('models')}/>{thinkingCapability && <button type="button" className="composer-thinking" aria-label="切换思考" aria-pressed={thinkingOn} disabled={sending || composerLocked || isBusy || !!evaluating} title="切换本聊天的思考模式；下次发送生效，运行中的任务保持不变" onClick={() => setThinking(thinkingOn ? 'off' : 'on')}>思考{thinkingOn ? '开' : '关'}</button>}{isBusy ? <><button className="send" aria-label="追加到队列" title="追加到队列" disabled={sending || composerLocked || !promptLength || promptTooLong} onClick={() => void submit()}>{sending ? <LoaderCircle size={16} className="spin"/> : <ArrowUp size={16}/>}</button><button className="send stop" aria-label="停止任务" onClick={() => api.stop(selected!.id).catch(fail)}><Square size={14}/></button></> : <><span className="shortcut" title="回车发送，⌘＋回车换行">⌘ ↵ 换行</span><button className="send" aria-label="发送任务" disabled={!promptLength || promptTooLong || sending || referencePending || invalidReferences || composerLocked} onClick={() => submit()}>{sending ? <LoaderCircle size={18} className="spin"/> : <ArrowUp size={19}/>}</button></>}</div></div></div>
+        {promptTooLong && <p className="composer-limit" role="status">本次发送的文字有 {promptLength.toLocaleString()} 字符，上限为 {maxPromptLength.toLocaleString()}。请缩短内容后发送。</p>}
         <div className="composer-caption"><ShieldCheck size={12}/>推理由你配置的 {modelServiceName(state.settings)} 提供<span>Jalo / 开发版</span></div>
       </div>
     </main>

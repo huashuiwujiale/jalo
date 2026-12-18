@@ -2,19 +2,21 @@ import React, { useEffect, useState } from 'react';
 import type { Api, FileReference, ThinkingMode } from '../shared/types';
 import type { ContinuationPreview } from '../shared/continuation';
 import { stopLabels } from '../shared/continuation';
+import { maxPromptLength } from '../shared/validation';
 
 export function ContinuationDialog({ api, taskId, extraGoal, model, thinking, references, close, resumed }: {
   api: Api; taskId: string; extraGoal: string; model: string; thinking?: ThinkingMode; references: FileReference[];
   close: () => void; resumed: () => void;
 }) {
   const [preview, setPreview] = useState<ContinuationPreview>(), [goal, setGoal] = useState<string>(), [error, setError] = useState(''), [loading, setLoading] = useState(false), [sending, setSending] = useState(false), [attempt, retry] = useState(0);
+  const goalLength = goal?.trim().length ?? 0;
   useEffect(() => {
     let active = true; setLoading(true); setError(''); setPreview(undefined);
     api.continuationPreview(taskId).then(value => { if (active) { setPreview(value); setGoal(old => old ?? [value.goal, extraGoal.trim() && `补充要求：${extraGoal}`].filter(Boolean).join('\n\n')); } }, e => { if (active) setError(e.message); }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [taskId, attempt]);
   const start = async () => {
-    if (!preview || !goal?.trim()) return;
+    if (!preview || !goal || !goalLength || goalLength > maxPromptLength) return;
     setSending(true); setError('');
     try { await api.resumeTask({ taskId, runId: preview.runId, version: preview.version, goal, model, thinking, references }); resumed(); }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
@@ -24,7 +26,7 @@ export function ContinuationDialog({ api, taskId, extraGoal, model, thinking, re
     {loading && <p>读取任务记录并核对当前文件…</p>}
     {preview && <><p>{stopLabels[preview.checkpoint.reason]}{preview.checkpoint.step ? ` · 第 ${preview.checkpoint.step} 步` : ''}。新轮次使用下面的目标和核对记录，完整聊天历史仍保留。</p>
       <label>续接目标、约束与验收条件<textarea aria-label="续接目标与约束" value={goal || ''} onChange={e => setGoal(e.target.value)} disabled={sending}/></label>
-      <small>{(goal || '').length} / 16000 字符 · 请保留仍适用的限制和未完成事项。使用模型：{model || '未选择'}</small>
+      <small>{goalLength} / {maxPromptLength} 字符 · 请保留仍适用的限制和未完成事项。使用模型：{model || '未选择'}</small>
       {!!references.length && <p>本轮附带 {references.length} 项文件引用，发送时会重新校验。</p>}
       {preview.requiresGoal && <p role="alert">历史要求过长或记录不完整，不能自动带入全部目标。请对照聊天历史，在上方明确整理本轮目标与约束后续接。</p>}
       <details open><summary>已核验记录与当前文件</summary>{preview.files.length ? <ul>{preview.files.map((f, i) => <li key={f.path}>{f.path} · 历史状态 {preview.checkpoint.files[i].state} · {f.state === 'unavailable' ? '当前无法读取' : f.state === 'missing' ? '当前不存在' : f.matchesCheckpoint ? '版本与记录一致' : '版本已变化，需重新读取'}</li>)}</ul> : <p>没有已记录的目标文件，继续时仍需先读取项目。</p>}</details>
@@ -35,6 +37,6 @@ export function ContinuationDialog({ api, taskId, extraGoal, model, thinking, re
       <small>先重新核对文件，不重放历史工具和命令，不沿用旧的命令批准。</small>
     </>}
     {error && <p role="alert">{error}</p>}
-    <footer><button disabled={loading || sending} onClick={() => retry(n => n + 1)}>重新核对摘要</button><button className="primary" disabled={loading || sending || !preview || !goal?.trim() || goal.length > 16000 || !model} onClick={() => void start()}>{sending ? '准备续接…' : '按此目标创建续接轮次'}</button></footer>
+    <footer><button disabled={loading || sending} onClick={() => retry(n => n + 1)}>重新核对摘要</button><button className="primary" disabled={loading || sending || !preview || !goalLength || goalLength > maxPromptLength || !model} onClick={() => void start()}>{sending ? '准备续接…' : '按此目标创建续接轮次'}</button></footer>
   </section></div>;
 }

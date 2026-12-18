@@ -560,6 +560,14 @@ app.whenReady().then(async()=>{
   await input('保留现有需求');
   await js("Array.from(document.querySelectorAll('.suggestions button')).find(button=>button.textContent==='检查一段实现').click()");
   assert.match(await js("window.smokePrompt"), /^保留现有需求\n\n检查项目/);
+  await input('a'.repeat(16001));
+  await waitFor("document.querySelector('.composer-limit')?.textContent.includes('16,001')");
+  assert.equal(await js("document.querySelector('[aria-label=发送任务]').disabled"), true);
+  await key('Enter');
+  assert.equal(submittedInputs.length, beforeKeyboardSubmit);
+  assert.equal(await js("window.smokePrompt.length"), 16001);
+  await input('a'.repeat(16000) + ' ');
+  await waitFor("!document.querySelector('.composer-limit') && !document.querySelector('[aria-label=发送任务]').disabled");
   await input('新任务草稿');
   await key('Enter',{metaKey:true});
   await waitFor(`window.smokePrompt===${JSON.stringify('新任务草稿\n')}`);
