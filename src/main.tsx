@@ -25,7 +25,7 @@ import { SettingsDialog, type SettingsPage } from './settings-dialog';
 import { QuickPalette, type QuickItem } from './quick-palette';
 import { shortcut, type Scope } from './quick-search';
 import { PanelToggle, usePanels, WorkspaceLayout } from './workspace-layout';
-import { emptySession, emptyView, rememberView, restoreView, viewKey, type SessionView } from '../shared/session';
+import { emptySession, emptyView, maxDraftLength, rememberView, restoreView, viewKey, type SessionView } from '../shared/session';
 import { capturePosition, restorePosition, rememberExpanded } from './session-scroll';
 import { useEventHistory } from './event-history';
 import { HistoryControls, PlanActions } from './history-controls';
@@ -40,13 +40,13 @@ function App() {
   const [projectId, setProjectId] = useState('');
   const [taskId, setTaskId] = useState('');
   const [prompt, setPrompt] = useState('');
-  const [mode, setMode] = useState<Mode>('execute');
+  const [draftMode, setMode] = useState<Mode>('execute');
   const [model, setModel] = useState('');
   const [thinking, setThinking] = useState<'auto' | 'on' | 'off'>('auto');
   const [modelValidation, setModelValidation] = useState<ModelValidation>();
   const [references, setReferences] = useState<FileReference[]>([]);
   const [picker, setPicker] = useState<{ path?: string; line?: number }>();
-  const [gitReview, setGitReview] = useState<GitReview>();
+  const [gitReview, setGitReview] = useState<SessionView['gitReview']>();
   const [changeSource, setChangeSource] = useState<'run' | 'git'>('run');
   const [runId, setRunId] = useState('');
   const [searchScope, setSearchScope] = useState<Scope>();
@@ -134,7 +134,17 @@ function App() {
     : !isBusy ? task?.runs?.at(-1) : undefined;
   const steerRunId = isBusy && selected?.status !== 'queued' && contextRun?.progress?.phase !== 'stopping' ? contextRun?.id : undefined;
   const run = task?.runs?.find(r => r.id === runId) || task?.runs?.at(-1);
-  const reviewTarget = gitReview || (mode === 'review' ? run?.gitReview : undefined);
+  const mode = gitReview ? 'review' : draftMode;
+  const reviewTarget: GitReview | undefined = gitReview ? { path: gitReview.path, version: gitReview.version }
+    : mode === 'review' ? run?.gitReview : undefined;
+  const outgoingPrompt = !isBusy && gitReview?.template
+    ? [gitReview.template, ...(prompt.trim() ? ['补充审查要求\n' + prompt] : [])].join('\n\n')
+    : prompt;
+  const addSuggestion = (template: string) => {
+    const next = prompt ? prompt + '\n\n' + template : template;
+    if (next.length > maxDraftLength) { setError('草稿已接近长度上限，无法追加建议。'); return; }
+    setPrompt(next);
+  };
   const invalidReferences = references.some(r => r.projectId !== projectId);
   const projectBusy = state.tasks.some(t => t.projectId === projectId && busyStatuses.includes(t.status));
   function captureCurrent() {
@@ -199,9 +209,9 @@ function App() {
   }, [sessionReady, viewRevision, history.restoring, history.loading, history.events, task?.id]);
   useLayoutEffect(() => {
     if (!sessionReady) return;
-    currentView.current = { projectId,taskId,prompt,mode,model,thinking,references,gitReview,runId,tab,scroll:pendingPosition.current || currentView.current.scroll };
+    currentView.current = { projectId,taskId,prompt,mode:draftMode,model,thinking,references,gitReview,runId,tab,scroll:pendingPosition.current || currentView.current.scroll };
     persistView(currentView.current);
-  }, [sessionReady,viewRevision,projectId,taskId,prompt,mode,model,thinking,references,gitReview,runId,tab]);
+  }, [sessionReady,viewRevision,projectId,taskId,prompt,draftMode,model,thinking,references,gitReview,runId,tab]);
   useEffect(() => {
     if (!sessionReady) return;
     const flush = () => {
@@ -237,7 +247,7 @@ function App() {
   };
   const addProject = async () => { if(sending)return;setSending(true);try { const p = await api.addProject(); if (p) { const snapshot=await api.snapshot();setState(current => current.sequence > snapshot.sequence ? current : snapshot);openView(restoreView(sessions.current,snapshot,{projectId:p.id,taskId:sessions.current.projectTasks[p.id] || ''})); } } catch (e) { fail(e); } finally {setSending(false);} };
   const submit = async (planRunId?: string) => {
-    if ((!prompt.trim() && !planRunId) || sending || referencePending) return;
+    if ((!outgoingPrompt.trim() && !planRunId) || sending || referencePending) return;
     if (isBusy && task) {
       setSending(true); setError('');
       try { await api.addFollowup({ taskId: task.id, prompt, kind: 'queue' }); setPrompt(''); } catch (error) { fail(error); } finally { setSending(false); }
@@ -251,7 +261,7 @@ function App() {
     setSending(true); setError('');
     const submitted = { ...currentView.current };
     try {
-      const id = await api.submit({ projectId, model: effectiveModel, thinking: requestThinking, prompt: planRunId ? '按关联计划执行，先重新读取文件，再完成修改和核验。' : prompt, mode: planRunId ? 'execute' : mode, references: planRunId ? [] : references, ...(planRunId ? { planRunId } : {}), ...(mode === 'review' && !planRunId ? reviewTarget ? { gitReview: reviewTarget } : run ? { reviewRunId: run.id } : {} : {}), ...(taskId ? { taskId } : {}) });
+      const id = await api.submit({ projectId, model: effectiveModel, thinking: requestThinking, prompt: planRunId ? '按关联计划执行，先重新读取文件，再完成修改和核验。' : outgoingPrompt, mode: planRunId ? 'execute' : mode, references: planRunId ? [] : references, ...(planRunId ? { planRunId } : {}), ...(mode === 'review' && !planRunId ? reviewTarget ? { gitReview: reviewTarget } : run ? { reviewRunId: run.id } : {} : {}), ...(taskId ? { taskId } : {}) });
       const next: SessionView = { ...submitted, taskId:id, runId:'', mode:planRunId ? 'execute' : mode, prompt:planRunId ? submitted.prompt : '', references:planRunId ? submitted.references : [], gitReview:undefined, scroll:emptyView(projectId).scroll };
       if(!submitted.taskId)persistView({...next,taskId:'',model:'',thinking:'auto'});
       saver.current!.flush(); openView(next,false);
@@ -351,7 +361,7 @@ function App() {
         onClickCapture={event => { if ((event.target as HTMLElement).closest('summary')) pauseFollowing(); }}
         tabIndex={0} role="region" aria-label="任务对话记录">
         {selected && !task ? <div className="session-loading" role="status">{detail.error || '正在加载任务记录…'}{detail.error && <button onClick={detail.retry}>重试</button>}</div> : !task ? <section className="welcome"><div className="welcome-icon"><Code2 size={31}/><span/></div><div className="eyebrow">YOUR LOCAL WORKSPACE</div><h1>{project ? '把想法，变成代码。' : '开始对话'}</h1>{project ? <><p>连接你自己的模型，在熟悉的项目里开始工作。<br/>从理解代码到完成修改，每一步都清晰可见。</p><div className="suggestions">
-          {[{ icon: Folder, title: '了解这个项目', text: '阅读项目结构和 AGENTS.md，介绍技术栈、主要模块与启动方式。暂不修改文件。' }, { icon: Code2, title: '检查一段实现', text: '检查项目的主要入口与核心逻辑，找出一个有明确证据的问题，先说明原因和修改建议。' }, { icon: GitBranch, title: '开始一个改动', text: '我想在这个项目中实现一个功能：' }].map(item => <button key={item.title} onClick={() => setPrompt(item.text)}><item.icon size={18}/><span>{item.title}</span><ArrowRight size={15}/></button>)}
+          {[{ icon: Folder, title: '了解这个项目', text: '阅读项目结构和 AGENTS.md，介绍技术栈、主要模块与启动方式。暂不修改文件。' }, { icon: Code2, title: '检查一段实现', text: '检查项目的主要入口与核心逻辑，找出一个有明确证据的问题，先说明原因和修改建议。' }, { icon: GitBranch, title: '开始一个改动', text: '我想在这个项目中实现一个功能：' }].map(item => <button key={item.title} onClick={() => addSuggestion(item.text)}><item.icon size={18}/><span>{item.title}</span><ArrowRight size={15}/></button>)}
           </div><div className="welcome-foot"><ShieldCheck size={14}/>项目内自动编辑 · 终端命令逐次确认</div></> : <p>直接向本地模型提问。选择项目后可使用文件和终端工具。</p>}</section> : <div className="timeline"><div className="task-heading"><span className={`status-tag ${task.status}`}>{statusText[task.status]}</span><span>{new Date(task.createdAt).toLocaleString('zh-CN')}</span></div>
           <HistoryControls hasMore={history.hasMore} loading={history.loading} incomplete={task.historyIncomplete} load={() => { pauseFollowing(); void history.loadEarlier(); }}/>
           {detail.error && <div className="task-error" role="alert">任务记录加载失败：{detail.error}<button onClick={detail.retry}>重试</button></div>}
@@ -379,7 +389,7 @@ function App() {
             </select>
             <button disabled={!canPickFile} onClick={() => setPicker({})}><FileCode2 size={14}/>引用文件</button>
             <small>{mode === 'execute' ? '项目内自动写入，支持安全回退' : mode === 'plan' ? '只读分析，确认计划后执行' : reviewTarget ? `只读审查 Git 差异：${reviewTarget.path}` : '只审查右侧选定轮次，禁止自动修复'}</small>
-            {reviewTarget && <button onClick={() => { setGitReview(undefined); setMode('execute'); }} disabled={sending || isBusy}>取消 Git 审查</button>}
+            {reviewTarget && <button onClick={() => { if (!gitReview?.template) setMode('execute'); setGitReview(undefined); }} disabled={sending || isBusy}>取消 Git 审查</button>}
           </div>
         </div>}
         {!!references.length && <div className="reference-chips">{references.map((r, i) => <span className={r.projectId !== projectId ? 'invalid' : ''} key={i} title={`${state.projects.find(p => p.id === r.projectId)?.path}/${r.path}`}><button disabled={r.projectId !== projectId || sending} onClick={() => setPicker({ path: r.path })}><FileCode2 size={13}/><span className="reference-name">{referenceName(r.path)}</span>{r.scope === 'file' ? ' · 整个文件' : `:${r.startLine}–${r.endLine}`}{r.projectId !== projectId ? '（项目已切换，引用失效）' : ''}</button><button disabled={sending} aria-label="移除引用" onClick={() => setReferences(references.filter((_, j) => j !== i))}>×</button></span>)}</div>}
@@ -396,17 +406,17 @@ function App() {
               onClick={() => api.cancelFollowup(task.id, value.id).catch(fail)}><Trash2 size={14}/></button>}
           </li>)}
         </ul>}
-        <div className={`composer ${composerLocked ? 'busy' : ''}`}><MentionInput key={`${projectId}:${taskId}`} api={api} project={project} placeholder={task?.archivedAt ? '恢复任务后可继续对话' : isBusy ? '输入补充要求，发送后加入队列…' : project ? '描述任务，输入 @ 引用文件…' : '向本地模型提问…'} value={prompt} references={references} disabled={composerLocked || sending} canAdd={!isBusy && references.length < 8} onChange={setPrompt} onChoose={ref=>setReferences(old=>[...old.filter(r=>!(r.projectId===ref.projectId && r.path===ref.path)),ref].slice(0,8))} onPending={setReferencePending} submit={()=>void submit()}/><div className="composer-toolbar"><label className="composer-project" title={project?.path || '选择任务所在项目'}><Folder size={13}/><select aria-label="切换任务项目" value={projectId} disabled={sending} onChange={e => chooseProject(e.target.value)}>
+        <div className={`composer ${composerLocked ? 'busy' : ''}`}><MentionInput key={`${projectId}:${taskId}`} api={api} project={project} placeholder={task?.archivedAt ? '恢复任务后可继续对话' : isBusy ? '输入补充要求，发送后加入队列…' : gitReview?.template ? '补充审查要求（可选）…' : project ? '描述任务，输入 @ 引用文件…' : '向本地模型提问…'} value={prompt} references={references} disabled={composerLocked || sending} canAdd={!isBusy && references.length < 8} onChange={setPrompt} onChoose={ref=>setReferences(old=>[...old.filter(r=>!(r.projectId===ref.projectId && r.path===ref.path)),ref].slice(0,8))} onPending={setReferencePending} submit={()=>void submit()}/><div className="composer-toolbar"><label className="composer-project" title={project?.path || '选择任务所在项目'}><Folder size={13}/><select aria-label="切换任务项目" value={projectId} disabled={sending} onChange={e => chooseProject(e.target.value)}>
           <option value="">无项目</option>
           {state.projects.map(p => <option key={p.id} value={p.id}>{state.projects.filter(other => other.name === p.name).length > 1 ? `${p.name} — ${p.path}` : p.name}</option>)}
         </select><ChevronDown size={12}/></label><div className="composer-actions">
-          <ContextMeter key={`context:${viewKey(projectId, taskId)}`} usage={contextRun?.contextUsage} running={isBusy} nextLimit={nextContextLimit} draft={prompt}/>
-          <ModelSelector key={`${projectId}:${taskId}`} api={api} value={model} defaultModel={state.settings.model} service={modelService} requireTools={!!project} disabled={sending || composerLocked || isBusy || !!evaluating} onChange={setModel} onValidation={setModelValidation} settings={() => setSettingsOpen('models')}/>{thinkingCapability && <button type="button" className="composer-thinking" aria-label="切换思考" aria-pressed={thinkingOn} disabled={sending || composerLocked || isBusy || !!evaluating} title="切换本聊天的思考模式；下次发送生效，运行中的任务保持不变" onClick={() => setThinking(thinkingOn ? 'off' : 'on')}>思考{thinkingOn ? '开' : '关'}</button>}{isBusy ? <><button className="send" aria-label="追加到队列" title="追加到队列" disabled={sending || composerLocked || !prompt.trim()} onClick={() => void submit()}>{sending ? <LoaderCircle size={16} className="spin"/> : <ArrowUp size={16}/>}</button><button className="send stop" aria-label="停止任务" onClick={() => api.stop(selected!.id).catch(fail)}><Square size={14}/></button></> : <><span className="shortcut" title="回车发送，⌘＋回车换行">⌘ ↵ 换行</span><button className="send" aria-label="发送任务" disabled={!prompt.trim() || sending || referencePending || invalidReferences || composerLocked} onClick={() => submit()}>{sending ? <LoaderCircle size={18} className="spin"/> : <ArrowUp size={19}/>}</button></>}</div></div></div>
+          <ContextMeter key={`context:${viewKey(projectId, taskId)}`} usage={contextRun?.contextUsage} running={isBusy} nextLimit={nextContextLimit} draft={outgoingPrompt}/>
+          <ModelSelector key={`${projectId}:${taskId}`} api={api} value={model} defaultModel={state.settings.model} service={modelService} requireTools={!!project} disabled={sending || composerLocked || isBusy || !!evaluating} onChange={setModel} onValidation={setModelValidation} settings={() => setSettingsOpen('models')}/>{thinkingCapability && <button type="button" className="composer-thinking" aria-label="切换思考" aria-pressed={thinkingOn} disabled={sending || composerLocked || isBusy || !!evaluating} title="切换本聊天的思考模式；下次发送生效，运行中的任务保持不变" onClick={() => setThinking(thinkingOn ? 'off' : 'on')}>思考{thinkingOn ? '开' : '关'}</button>}{isBusy ? <><button className="send" aria-label="追加到队列" title="追加到队列" disabled={sending || composerLocked || !prompt.trim()} onClick={() => void submit()}>{sending ? <LoaderCircle size={16} className="spin"/> : <ArrowUp size={16}/>}</button><button className="send stop" aria-label="停止任务" onClick={() => api.stop(selected!.id).catch(fail)}><Square size={14}/></button></> : <><span className="shortcut" title="回车发送，⌘＋回车换行">⌘ ↵ 换行</span><button className="send" aria-label="发送任务" disabled={!outgoingPrompt.trim() || sending || referencePending || invalidReferences || composerLocked} onClick={() => submit()}>{sending ? <LoaderCircle size={18} className="spin"/> : <ArrowUp size={19}/>}</button></>}</div></div></div>
         <div className="composer-caption"><ShieldCheck size={12}/>推理由你配置的 {modelServiceName(state.settings)} 提供<span>Jalo / 开发版</span></div>
       </div>
     </main>
     {project && <aside className="inspector" id="task-panel"><header><span>任务工作区</span><span className="inspector-counter">{task?.changes.length || 0} 个文件</span></header><div className="inspector-tabs"><button className={tab === 'changes' ? 'active' : ''} onClick={() => setTab('changes')}><GitBranch size={14}/>修改</button><button className={tab === 'terminal' ? 'active' : ''} onClick={() => setTab('terminal')}><Terminal size={14}/>终端{task?.runs.some(r => r.commands?.some(c => c.status === 'running')) ? ' · 运行中' : ''}</button></div>
-      {tab === 'changes' ? <><div className="run-controls"><select aria-label="改动来源" value={changeSource} onChange={e => setChangeSource(e.target.value as 'run' | 'git')}><option value="run">文件工具修改</option><option value="git">Git 工作区</option></select></div>{changeSource === 'git' ? <GitPanel key={projectId} api={api} project={project} refreshToken={`${taskId}:${selected?.status || ''}`} locked={sending || projectBusy || composerLocked || !!evaluating} preview={(path, line) => setPicker({ path, line })} review={(target, text) => { setGitReview(target); setMode('review'); setPrompt(text); }}/> : <RunPanel key={projectId + ":" + taskId} project={project} task={task} runId={runId} selectRun={setRunId} locked={projectBusy} fail={fail} preview={path => setPicker({ path })}/>}</> : <div className="terminal-panel"><CommandPanel key={`${taskId}:${runId}`} api={api} task={task} runId={runId}/><div className="terminal-heading"><span className="green-dot"/>zsh <span>只显示本任务输出</span></div>{task && <HistoryControls hasMore={history.hasMore} loading={history.loading} incomplete={task.historyIncomplete} load={() => void history.loadEarlier()}/>}<details><summary>事件流命令输出原文</summary><pre>{terminalOutputText || '已加载记录中暂无命令输出。\n\n每条命令将在确认后运行。'}</pre></details><p>终端修改不计入文件工具差异。</p></div>}
+      {tab === 'changes' ? <><div className="run-controls"><select aria-label="改动来源" value={changeSource} onChange={e => setChangeSource(e.target.value as 'run' | 'git')}><option value="run">文件工具修改</option><option value="git">Git 工作区</option></select></div>{changeSource === 'git' ? <GitPanel key={projectId} api={api} project={project} refreshToken={`${taskId}:${selected?.status || ''}`} locked={sending || projectBusy || composerLocked || !!evaluating} preview={(path, line) => setPicker({ path, line })} review={(target, template) => setGitReview({ ...target, template })}/> : <RunPanel key={projectId + ":" + taskId} project={project} task={task} runId={runId} selectRun={setRunId} locked={projectBusy} fail={fail} preview={path => setPicker({ path })}/>}</> : <div className="terminal-panel"><CommandPanel key={`${taskId}:${runId}`} api={api} task={task} runId={runId}/><div className="terminal-heading"><span className="green-dot"/>zsh <span>只显示本任务输出</span></div>{task && <HistoryControls hasMore={history.hasMore} loading={history.loading} incomplete={task.historyIncomplete} load={() => void history.loadEarlier()}/>}<details><summary>事件流命令输出原文</summary><pre>{terminalOutputText || '已加载记录中暂无命令输出。\n\n每条命令将在确认后运行。'}</pre></details><p>终端修改不计入文件工具差异。</p></div>}
       <div className="runtime-card"><div><Cpu size={15}/><strong>本地运行环境</strong></div><dl><dt>推理服务</dt><dd>{modelServiceName(state.settings)}</dd><dt>执行引擎</dt><dd>独立进程</dd><dt>任务调度</dt><dd>{state.activeId ? '1 个运行中' : '空闲'}{state.tasks.some(t => t.status === 'queued') ? ` · ${state.tasks.filter(t => t.status === 'queued').length} 个排队` : ''}</dd></dl></div>
     </aside>}
     {error && <div className="toast" role="alert"><span>{error}</span><button aria-label="关闭提示" onClick={() => setError('')}><X size={16}/></button></div>}

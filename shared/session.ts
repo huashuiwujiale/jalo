@@ -4,7 +4,9 @@ import type { Project, Task, TaskSummary } from './types';
 const id = z.union([z.string().uuid(), z.literal('')]);
 export const selectionSchema = z.object({ projectId: id, taskId: id }).strict();
 export const scrollSchema = z.object({ top: z.number().finite().min(0).max(1e9), follow: z.boolean(), anchor: z.string().max(200).optional(), offset: z.number().finite().min(-1e7).max(1e7).optional(), expanded: z.array(z.string().max(200)).max(600) }).strict();
-export const viewSchema = selectionSchema.extend({ thinking: thinkingSchema.optional(), prompt: z.string().max(100000), mode: z.enum(['execute','plan','review']), model: z.string().max(300).optional(), references: z.array(referenceSchema).max(8), gitReview: gitReviewSchema.optional(), runId: id, tab: z.enum(['changes','terminal']), scroll: scrollSchema }).strict();
+export const maxDraftLength = 100000;
+const gitReviewDraftSchema = gitReviewSchema.extend({ template: z.string().max(10000).optional() });
+export const viewSchema = selectionSchema.extend({ thinking: thinkingSchema.optional(), prompt: z.string().max(maxDraftLength), mode: z.enum(['execute','plan','review']), model: z.string().max(300).optional(), references: z.array(referenceSchema).max(8), gitReview: gitReviewDraftSchema.optional(), runId: id, tab: z.enum(['changes','terminal']), scroll: scrollSchema }).strict();
 export type SessionView = z.infer<typeof viewSchema>;
 export interface SessionState { version: 1; selected: z.infer<typeof selectionSchema>; projectTasks: Record<string,string>; views: Record<string,SessionView> }
 export const emptySession = (): SessionState => ({ version:1, selected:{projectId:'',taskId:''}, projectTasks:{}, views:{} });
@@ -22,7 +24,7 @@ export function rememberView(state: SessionState, view: SessionView) {
     for (const candidate of keys) {
       if (excess <= 0 || candidate === key) break;
       const entry = state.views[candidate];
-      if (!entry.prompt && !entry.references.length) { delete state.views[candidate]; excess--; }
+      if (!entry.prompt && !entry.references.length && !entry.gitReview) { delete state.views[candidate]; excess--; }
     }
     if (excess > 0) {
       for (const candidate of Object.keys(state.views)) {
