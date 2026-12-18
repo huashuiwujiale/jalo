@@ -469,7 +469,7 @@ function registerApi() {
   });
   register('task:summary', (raw: unknown) => summary(findSummary(uuid.parse(raw))));
   register('tasks:page', (raw: unknown) => {
-    const input = z.object({ projectId: taskProjectSchema.optional(), archived: z.boolean().optional(), query: z.string().max(2000).optional(), limit: z.number().int().min(1).max(100).optional(), cursor: z.object({ createdAt: z.number().int().nonnegative(), id: z.string().min(1).max(200) }).strict().optional() }).strict().parse(raw);
+    const input = z.object({ projectId: taskProjectSchema.optional(), visibleProjectsOnly: z.boolean().optional(), archived: z.boolean().optional(), query: z.string().max(2000).optional(), limit: z.number().int().min(1).max(100).optional(), cursor: z.object({ createdAt: z.number().int().nonnegative(), id: z.string().min(1).max(200) }).strict().optional() }).strict().parse(raw);
     const page = store.taskPage(input);
     return { ...page, tasks: page.tasks.map(summary) };
   });

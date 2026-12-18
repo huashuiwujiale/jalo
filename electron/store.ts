@@ -146,13 +146,15 @@ export class Store {
   taskPage(input: TaskQuery = {}): TaskPage {
     const limit = Math.max(1, Math.min(100, input.limit ?? 100)), term = (input.query || '').trim().toLocaleLowerCase();
     const where: string[] = [], values: (string | number)[] = [];
+    const visibleProject = "(project_id='' OR project_id IN (SELECT id FROM projects WHERE COALESCE(json_extract(data,'$.removedAt'),0)=0))";
     if (input.projectId !== undefined) { where.push('project_id=?'); values.push(input.projectId); }
+    if (input.visibleProjectsOnly) where.push(visibleProject);
     if (input.archived !== undefined) { where.push('archived=?'); values.push(Number(input.archived)); }
     if (term) { where.push('(instr(title,?)>0 OR EXISTS (SELECT 1 FROM json_each(task_catalog.requests) WHERE instr(value,?)>0))'); values.push(term, term); }
     if (input.cursor) { where.push("(CAST(json_extract(data,'$.createdAt') AS INTEGER),id)<(?,?)"); values.push(input.cursor.createdAt, input.cursor.id); }
     const rows = this.db.prepare(`SELECT data FROM task_catalog ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY CAST(json_extract(data,'$.createdAt') AS INTEGER) DESC,id DESC LIMIT ?`).all(...values, limit + 1);
     const tasks: TaskSummary[] = rows.slice(0, limit).map(row => JSON.parse(String(row.data))), last = tasks.at(-1);
-    const counts = input.projectId !== undefined ? this.db.prepare('SELECT archived,count(*) AS count FROM task_catalog WHERE project_id=? GROUP BY archived').all(input.projectId) : [];
+    const counts = input.projectId !== undefined ? this.db.prepare(`SELECT archived,count(*) AS count FROM task_catalog WHERE project_id=?${input.visibleProjectsOnly ? ' AND ' + visibleProject : ''} GROUP BY archived`).all(input.projectId) : [];
     return { tasks, ...(rows.length > limit && last ? { next: { createdAt: last.createdAt, id: last.id } } : {}), counts: [Number(counts.find(row => row.archived === 0)?.count || 0), Number(counts.find(row => row.archived === 1)?.count || 0)] };
   }
   summary(id: string): TaskSummary {

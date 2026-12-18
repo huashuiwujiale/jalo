@@ -65,7 +65,7 @@ export interface Task {
 export interface TaskSummary extends Pick<Task, 'id' | 'projectId' | 'title' | 'model' | 'status' | 'createdAt' | 'queuedAt' | 'archivedAt' | 'currentRunId' | 'mode' | 'error' | 'legacy' | 'historyIncomplete'> {
   revision: number; eventCount: number; changeCount: number; runIds: string[]; requestCount: number;
 }
-export interface TaskQuery { projectId?: string; archived?: boolean; query?: string; limit?: number; cursor?: { createdAt: number; id: string } }
+export interface TaskQuery { projectId?: string; visibleProjectsOnly?: boolean; archived?: boolean; query?: string; limit?: number; cursor?: { createdAt: number; id: string } }
 export interface TaskPage { tasks: TaskSummary[]; next?: { createdAt: number; id: string }; counts: [number, number] }
 export interface ChangeView { path: string; changed: boolean; patchVersion: string }
 export interface RunChangeView extends ChangeView, Pick<RunChange, 'id' | 'runId' | 'state' | 'check' | 'revertedAt'> { hasPendingWrite?: boolean }

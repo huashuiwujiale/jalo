@@ -45,8 +45,8 @@ export function QuickPalette({ api, state, initial, projectId, canPickFile, acti
   const searchTasks = scope === 'tasks' || (scope === 'all' && !!query);
   const searchFiles = scope === 'files' && canPickFile && !!projectId;
   const ready = query === settled;
-  const tasks = useRemoteResource(searchTasks && ready ? JSON.stringify([query, state.catalogVersion]) : '',
-    () => api.taskPage({ query, archived: false, limit: 30 }));
+  const tasks = useRemoteResource(searchTasks && ready ? JSON.stringify([query, state.catalogVersion, state.projects.map(p => p.id)]) : '',
+    () => api.taskPage({ query, archived: false, visibleProjectsOnly: true, limit: 30 }));
   const files = useRemoteResource(searchFiles && ready ? JSON.stringify([projectId, query]) : '',
     () => api.searchFiles({ projectId, query }));
   const names = new Map(state.projects.map(p => [p.id, p.name]));

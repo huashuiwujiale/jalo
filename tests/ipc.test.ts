@@ -84,6 +84,7 @@ test('main IPC creates linked runs, persists checkpoints before acknowledgement,
     const ref={projectId:project.id,path:'a.txt',startLine:1,endLine:1,version:page.version};
     await assert.rejects(invoke('task:submit',{projectId:project.id,prompt:'x',references:[{...ref,projectId:randomUUID()}]}),/其他项目/);
     const taskId=await invoke('task:submit',{projectId:project.id,prompt:'先计划',mode:'plan',references:[ref]});
+    assert.deepEqual((await invoke('tasks:page', { visibleProjectsOnly: true, archived: false, query: '先计划' })).tasks.map((task: any) => task.id), [taskId]);
     await assert.rejects(invoke('evaluation:start'),/请先停止/);
     const queuedRequest = await invoke('task:followup',{taskId,prompt:'下一轮继续解释',kind:'queue'});
     assert.equal((await invoke('task:detail',taskId)).followups[0].id,queuedRequest);

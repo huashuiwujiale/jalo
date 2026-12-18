@@ -67,3 +67,33 @@ test('renames, archives and removed projects survive reopening without dropping 
     assert.equal(store.tasks()[0].title,'重命名后');
   } finally { store?.close();await fs.rm(home,{recursive:true,force:true}); }
 });
+
+test('cross-project search filters removed projects before applying the result limit', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'jalo-visible-search-'));
+  let store: Store | undefined;
+  try {
+    store = await Store.open(path.join(home, 'state.sqlite'));
+    const hidden = { id: 'hidden', name: '已移除项目', path: path.join(home, 'hidden'), removedAt: 100 };
+    store.putProject(hidden);
+    store.putProject({ id: 'p', name: '可见项目', path: home });
+    for (let i = 0; i < 30; i++) store.putTask(task(`hidden-${i}`, { projectId: hidden.id, createdAt: i + 10 }));
+    store.putTask(task('project', { createdAt: 3 }));
+    store.putTask(task('chat', { projectId: '', createdAt: 2 }));
+    store.putTask(task('archive', { archivedAt: 1, createdAt: 70 }));
+
+    const query = { query: 'voucher', limit: 30, archived: false };
+    assert.equal(store.taskPage(query).tasks.filter(task => task.projectId === hidden.id).length, 30);
+    const visible = store.taskPage({ ...query, visibleProjectsOnly: true });
+    assert.deepEqual(visible.tasks.map(task => task.id), ['project', 'chat']);
+    assert.equal(visible.next, undefined);
+    const first = store.taskPage({ ...query, limit: 1, visibleProjectsOnly: true });
+    assert.deepEqual(first.tasks.map(task => task.id), ['project']);
+    assert.deepEqual(store.taskPage({ ...query, limit: 1, visibleProjectsOnly: true, cursor: first.next }).tasks.map(task => task.id), ['chat']);
+    assert.deepEqual(store.taskPage({ projectId: hidden.id, visibleProjectsOnly: true }).counts, [0, 0]);
+    assert.equal(store.taskPage({ projectId: hidden.id }).counts[0], 30);
+
+    const { removedAt: _removedAt, ...restored } = hidden;
+    store.putProject(restored);
+    assert.equal(store.taskPage({ ...query, visibleProjectsOnly: true }).tasks[0].projectId, hidden.id);
+  } finally { store?.close(); await fs.rm(home, { recursive: true, force: true }); }
+});
