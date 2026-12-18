@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld('localCode', Object.freeze({
   commandStop: input => ipcRenderer.invoke('command:stop', input),
   commandResize: input => ipcRenderer.invoke('command:resize', input),
   commandOutput: input => ipcRenderer.invoke('command:output', input),
+  commandTail: input => ipcRenderer.invoke('command:tail', input),
   changePatch: input => ipcRenderer.invoke('changes:patch', input),
   saveSettings: settings => ipcRenderer.invoke('settings:save', settings),
   models: () => ipcRenderer.invoke('models:list'),

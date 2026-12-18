@@ -267,14 +267,17 @@ function App() {
   const addProject = async () => { if(sending)return;setSending(true);try { const p = await api.addProject(); if (p) { const snapshot=await api.snapshot();setState(current => current.sequence > snapshot.sequence ? current : snapshot);openView(restoreView(sessions.current,snapshot,{projectId:p.id,taskId:sessions.current.projectTasks[p.id] || ''})); } } catch (e) { fail(e); } finally {setSending(false);} };
   const submit = async (planRunId?: string) => {
     if ((!planRunId && (!promptLength || promptTooLong)) || sending || referencePending) return;
+    if (invalidReferences && !planRunId) { setError('存在其他项目的失效引用，请移除或重新选择'); return; }
     if (isBusy && task) {
       setSending(true); setError('');
-      try { await api.addFollowup({ taskId: task.id, prompt, kind: 'queue' }); setPrompt(''); } catch (error) { fail(error); } finally { setSending(false); }
+      try {
+        await api.addFollowup({ taskId: task.id, prompt, kind: 'queue', references });
+        setPrompt(''); setReferences([]);
+      } catch (error) { fail(error); } finally { setSending(false); }
       return;
     }
     if (task?.archivedAt) { setError('请先恢复已归档任务，再继续对话'); return; }
     if (evaluating) { setError('模型能力实测正在运行，请先停止或完成实测'); return; }
-    if (invalidReferences && !planRunId) { setError('存在其他项目的失效引用，请移除或重新选择'); return; }
     if (!effectiveModel) { setError('请先在聊天框或模型设置中选择模型'); return; }
     if (modelError) { setError(modelError); return; }
     setSending(true); setError('');
@@ -291,7 +294,7 @@ function App() {
   const newTask = () => { if(sending || !taskId)return;openView(restoreView(sessions.current,state,{projectId,taskId:''})); };
   const waitingElsewhere = state.tasks.find(t => t.status === 'waiting' && t.id !== taskId &&
     (!t.projectId || state.projects.some(p => p.id === t.projectId)));
-  const canPickFile = !!project && !sending && !referencePending && !isBusy && !composerLocked && references.length < 8;
+  const canPickFile = !!project && !sending && !referencePending && !composerLocked && references.length < 8;
   const toggleSidebar = () => savePanels({ ...panels, hideLeft: !panels.hideLeft });
   const showPanel = (next: 'changes' | 'terminal') => {
     if (panels.hideRight) savePanels({ ...panels, hideRight: false });
@@ -416,6 +419,7 @@ function App() {
           {task.followups.map(value => <li key={value.id}>
             <CornerDownRight className="followup-icon" size={14} aria-hidden="true"/>
             <span className="followup-prompt" title={value.prompt}>{value.prompt}</span>
+            {!!value.references?.length && <small title={value.references.map(ref => ref.path).join('\n')}>{value.references.length} 个文件引用</small>}
             {isBusy && value.kind === 'steer' && <small role="status">等待本轮接收</small>}
             {steerRunId && value.kind === 'queue' && <button type="button" disabled={composerLocked} title="让当前轮次在下一个安全节点处理这条要求"
               onClick={() => api.steerFollowup({ taskId: task.id, runId: steerRunId, id: value.id }).catch(fail)}><CornerDownRight size={13}/>引导</button>}
@@ -425,12 +429,12 @@ function App() {
               onClick={() => api.cancelFollowup(task.id, value.id).catch(fail)}><Trash2 size={14}/></button>}
           </li>)}
         </ul>}
-        <div className={`composer ${composerLocked ? 'busy' : ''}`}><MentionInput key={`${projectId}:${taskId}`} api={api} project={project} placeholder={task?.archivedAt ? '恢复任务后可继续对话' : isBusy ? '输入补充要求，发送后加入队列…' : gitReview?.template ? '补充审查要求（可选）…' : project ? '描述任务，输入 @ 引用文件…' : '向本地模型提问…'} value={prompt} references={references} disabled={composerLocked || sending} canAdd={!isBusy && references.length < 8} onChange={setPrompt} onChoose={ref=>setReferences(old=>[...old.filter(r=>!(r.projectId===ref.projectId && r.path===ref.path)),ref].slice(0,8))} onPending={setReferencePending} submit={()=>void submit()}/><div className="composer-toolbar"><label className="composer-project" title={project?.path || '选择任务所在项目'}><Folder size={13}/><select aria-label="切换任务项目" value={projectId} disabled={sending} onChange={e => chooseProject(e.target.value)}>
+        <div className={`composer ${composerLocked ? 'busy' : ''}`}><MentionInput key={`${projectId}:${taskId}`} api={api} project={project} placeholder={task?.archivedAt ? '恢复任务后可继续对话' : isBusy ? '输入补充要求，发送后加入队列…' : gitReview?.template ? '补充审查要求（可选）…' : project ? '描述任务，输入 @ 引用文件…' : '向本地模型提问…'} value={prompt} references={references} disabled={composerLocked || sending} canAdd={references.length < 8} onChange={setPrompt} onChoose={ref=>setReferences(old=>[...old.filter(r=>!(r.projectId===ref.projectId && r.path===ref.path)),ref].slice(0,8))} onPending={setReferencePending} submit={()=>void submit()}/><div className="composer-toolbar"><label className="composer-project" title={project?.path || '选择任务所在项目'}><Folder size={13}/><select aria-label="切换任务项目" value={projectId} disabled={sending} onChange={e => chooseProject(e.target.value)}>
           <option value="">无项目</option>
           {state.projects.map(p => <option key={p.id} value={p.id}>{state.projects.filter(other => other.name === p.name).length > 1 ? `${p.name} — ${p.path}` : p.name}</option>)}
         </select><ChevronDown size={12}/></label><div className="composer-actions">
           <ContextMeter key={`context:${viewKey(projectId, taskId)}`} usage={contextRun?.contextUsage} running={isBusy} forecast={composerForecast}/>
-          <ModelSelector key={`${projectId}:${taskId}`} api={api} value={model} defaultModel={state.settings.model} service={modelService} requireTools={!!project} disabled={sending || composerLocked || isBusy || !!evaluating} onChange={setModel} onValidation={setModelValidation} settings={() => setSettingsOpen('models')}/>{thinkingCapability && <button type="button" className="composer-thinking" aria-label="切换思考" aria-pressed={thinkingOn} disabled={sending || composerLocked || isBusy || !!evaluating} title="切换本聊天的思考模式；下次发送生效，运行中的任务保持不变" onClick={() => setThinking(thinkingOn ? 'off' : 'on')}>思考{thinkingOn ? '开' : '关'}</button>}{isBusy ? <><button className="send" aria-label="追加到队列" title="追加到队列" disabled={sending || composerLocked || !promptLength || promptTooLong} onClick={() => void submit()}>{sending ? <LoaderCircle size={16} className="spin"/> : <ArrowUp size={16}/>}</button><button className="send stop" aria-label="停止任务" onClick={() => api.stop(selected!.id).catch(fail)}><Square size={14}/></button></> : <><span className="shortcut" title="回车发送，⌘＋回车换行">⌘ ↵ 换行</span><button className="send" aria-label="发送任务" disabled={!promptLength || promptTooLong || sending || referencePending || invalidReferences || composerLocked} onClick={() => submit()}>{sending ? <LoaderCircle size={18} className="spin"/> : <ArrowUp size={19}/>}</button></>}</div></div></div>
+          <ModelSelector key={`${projectId}:${taskId}`} api={api} value={model} defaultModel={state.settings.model} service={modelService} requireTools={!!project} disabled={sending || composerLocked || isBusy || !!evaluating} onChange={setModel} onValidation={setModelValidation} settings={() => setSettingsOpen('models')}/>{thinkingCapability && <button type="button" className="composer-thinking" aria-label="切换思考" aria-pressed={thinkingOn} disabled={sending || composerLocked || isBusy || !!evaluating} title="切换本聊天的思考模式；下次发送生效，运行中的任务保持不变" onClick={() => setThinking(thinkingOn ? 'off' : 'on')}>思考{thinkingOn ? '开' : '关'}</button>}{isBusy ? <><button className="send" aria-label="追加到队列" title="追加到队列" disabled={sending || composerLocked || referencePending || invalidReferences || !promptLength || promptTooLong} onClick={() => void submit()}>{sending ? <LoaderCircle size={16} className="spin"/> : <ArrowUp size={16}/>}</button><button className="send stop" aria-label="停止任务" onClick={() => api.stop(selected!.id).catch(fail)}><Square size={14}/></button></> : <><span className="shortcut" title="回车发送，⌘＋回车换行">⌘ ↵ 换行</span><button className="send" aria-label="发送任务" disabled={!promptLength || promptTooLong || sending || referencePending || invalidReferences || composerLocked} onClick={() => submit()}>{sending ? <LoaderCircle size={18} className="spin"/> : <ArrowUp size={19}/>}</button></>}</div></div></div>
         {promptTooLong && <p className="composer-limit" role="status">本次发送的文字有 {promptLength.toLocaleString()} 字符，上限为 {maxPromptLength.toLocaleString()}。请缩短内容后发送。</p>}
         <ContextBudgetNotice usage={composerForecast.usage}/>
         <div className="composer-caption"><ShieldCheck size={12}/>推理由你配置的 {modelServiceName(state.settings)} 提供<span>Jalo / 开发版</span></div>
@@ -442,7 +446,7 @@ function App() {
     </aside>}
     {error && <div className="toast" role="alert"><span>{error}</span><button aria-label="关闭提示" onClick={() => setError('')}><X size={16}/></button></div>}
     {picker && project && <FilePicker key={project.id} project={project} initialPath={picker.path} initialLine={picker.line} initialReference={references.find(r=>r.projectId===project.id && r.path===picker.path)} close={() => setPicker(undefined)} choose={ref => { setReferences(old => [...old.filter(r => !(r.projectId === ref.projectId && r.path === ref.path)), ref].slice(0, 8)); setPicker(undefined); }}/>}
-    {continuationOpen && task && <ContinuationDialog key={task.id} api={api} projectId={projectId} taskId={task.id} extraGoal={prompt} model={effectiveModel} modelMaxContext={validatedModel?.maxContext} settings={state.settings} thinking={requestThinking} references={references} close={() => setContinuationOpen(false)} resumed={() => { setContinuationOpen(false); setPrompt(''); setReferences([]); setGitReview(undefined); setRunId(''); setMode(task.mode || 'execute'); }}/>}
+    {continuationOpen && task && <ContinuationDialog key={task.id} api={api} projectId={projectId} taskId={task.id} extraGoal={prompt} model={effectiveModel} modelMaxContext={validatedModel?.maxContext} settings={state.settings} thinking={requestThinking} references={references} composerMode={mode} close={() => setContinuationOpen(false)} resumed={resumedMode => { setContinuationOpen(false); setPrompt(''); setReferences([]); setGitReview(undefined); setRunId(''); setMode(resumedMode); }}/>}
     {searchScope && <QuickPalette key={searchScope} api={api} state={state} initial={searchScope} projectId={projectId}
       canPickFile={canPickFile} actions={quickActions()} chooseTask={chooseTask} chooseProject={chooseProject}
       preview={path => setPicker({ path })} close={() => setSearchScope(undefined)}/>}

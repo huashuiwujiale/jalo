@@ -7,7 +7,7 @@ import type { Project, Task, Settings, Event, Run, RunChange, TaskSummary, TaskD
 import { defaults, busyStatuses } from '../shared/types';
 import { endEvaluation, type EvaluationReport } from '../shared/evaluation';
 import { historyPageSize, recoverPlanText } from '../shared/task-history';
-import { changeView, markUnverifiedWrites, requestTexts, runView, taskSummary } from '../shared/task-wire';
+import { changeView, commandView, markUnverifiedWrites, requestTexts, runView, taskSummary } from '../shared/task-wire';
 
 type StoredTask = Omit<Task, 'events' | 'runs'> & { historyLength: number; runIds?: string[] };
 type StoredRun = Omit<Run, 'changes'> & { changeIds: string[] };
@@ -221,7 +221,12 @@ export class Store {
   view(id: string): Omit<TaskDetail, 'revision' | 'events' | 'eventCount'> {
     const value = this.stmt('SELECT view FROM task_catalog WHERE id=?').get(id)?.view;
     if (value === undefined) throw new Error('任务不存在');
-    return JSON.parse(String(value));
+    const view: Omit<TaskDetail, 'revision' | 'events' | 'eventCount'> = JSON.parse(String(value));
+    // Existing catalogs can still contain inline output. The run record retains it.
+    for (const run of view.runs) {
+      if (run.commands?.some(command => 'tail' in command)) run.commands = run.commands.map(commandView);
+    }
+    return view;
   }
   detail(id: string, revision = 0): TaskDetail {
     const view = this.view(id);

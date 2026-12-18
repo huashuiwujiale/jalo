@@ -36,6 +36,7 @@ export interface CheckResult { path: string; status: 'passed' | 'failed' | 'skip
 interface WriteCheckpoint extends Change { id: string; runId: string; beforeVersion: string | null; afterVersion: string; check: CheckResult; state: 'prepared' | 'written' | 'reverted' | 'uncertain'; revertedAt?: number }
 export interface RunChange extends WriteCheckpoint { pendingWrite?: WriteCheckpoint }
 export interface CommandSession { tty?: boolean; background?: boolean; id: string; command: string; cwd: string; startedAt: number; endedAt?: number; status: 'running' | 'completed' | 'interrupted'; exitCode?: number; timedOut?: boolean; totalBytes?: number; outputBytes?: number; outputTruncated?: boolean; tail?: string }
+export interface CommandView extends Omit<CommandSession, 'tail'> { hasTail?: boolean }
 export interface CommandOutputPage { text: string; next: number; totalBytes: number; hasMore: boolean }
 export interface GitFile { path: string; originalPath?: string; index: string; workingTree: string }
 export interface GitStatus { available: boolean; files: GitFile[]; truncated: boolean }
@@ -53,7 +54,7 @@ export type EventCursor =
   | { before?: never; after: string; around?: never }
   | { before?: never; after?: never; around: string };
 export interface RunEvidence { successfulTools: string[]; changedFiles: string[] }
-export interface Followup { thinking?: ThinkingMode; gitReview?: GitReview; id: string; prompt: string; kind: 'queue' | 'steer'; createdAt: number; model: string; mode: Mode; reviewRunId?: string }
+export interface Followup { thinking?: ThinkingMode; gitReview?: GitReview; id: string; prompt: string; kind: 'queue' | 'steer'; createdAt: number; model: string; mode: Mode; reviewRunId?: string; references?: FileReference[] }
 export interface Task {
   contextStart?: number;
   followups?: Followup[];
@@ -69,7 +70,7 @@ export interface TaskQuery { projectId?: string; visibleProjectsOnly?: boolean; 
 export interface TaskPage { tasks: TaskSummary[]; next?: { createdAt: number; id: string }; counts: [number, number] }
 export interface ChangeView { path: string; changed: boolean; patchVersion: string }
 export interface RunChangeView extends ChangeView, Pick<RunChange, 'id' | 'runId' | 'state' | 'check' | 'revertedAt'> { hasPendingWrite?: boolean }
-export interface RunView extends Omit<Run, 'references' | 'changes' | 'attachmentContent' | 'planText' | 'gitReview' | 'handoff' | 'continuation'> { hasHandoff?: boolean; continuation?: { runId: string }; gitReview?: GitReview; references: FileReference[]; changes: RunChangeView[]; hasPlan: boolean }
+export interface RunView extends Omit<Run, 'references' | 'changes' | 'attachmentContent' | 'planText' | 'gitReview' | 'handoff' | 'continuation' | 'commands'> { hasHandoff?: boolean; continuation?: { runId: string }; gitReview?: GitReview; references: FileReference[]; changes: RunChangeView[]; hasPlan: boolean; commands?: CommandView[] }
 export interface StreamState { taskId: string; runId: string; version: number; text: string; ended: boolean }
 export interface StreamFrame extends Omit<StreamState, 'ended'> { kind: 'reset' | 'append' | 'end'; offset: number }
 export interface TaskDetail extends Omit<Task, 'messages' | 'runs' | 'changes' | 'contextStart'> { revision: number; runs: RunView[]; changes: ChangeView[]; stream?: StreamState }
@@ -129,12 +130,13 @@ export interface Api {
   commandStop(input: { taskId: string; runId: string; commandId: string }): Promise<void>;
   commandResize(input: { taskId: string; runId: string; commandId: string; cols: number; rows: number }): Promise<void>;
   commandOutput(input: { taskId: string; runId: string; commandId: string; offset?: number }): Promise<CommandOutputPage>;
+  commandTail(input: { taskId: string; runId: string; commandId: string }): Promise<string>;
   changePatch(input: { taskId: string; runId?: string; path: string }): Promise<{ patch: string; version: string }>;
   saveSettings(settings: Settings): Promise<void>;
   models(): Promise<LocalModel[]>;
   loadModel(key: string): Promise<void>;
   unloadModel(instance: string): Promise<void>;
-  addFollowup(input: { taskId: string; prompt: string; kind: 'queue' | 'steer' }): Promise<string>;
+  addFollowup(input: { taskId: string; prompt: string; kind: 'queue' | 'steer'; references?: FileReference[] }): Promise<string>;
   steerFollowup(input: { taskId: string; runId: string; id: string }): Promise<void>;
   cancelFollowup(taskId: string, id: string): Promise<void>;
   runFollowup(taskId: string, id: string): Promise<string>;

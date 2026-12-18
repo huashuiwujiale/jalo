@@ -6,7 +6,7 @@ import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { captureReferences, previewFile, referenceFile, searchFiles, listDirectory, rollbackPreview, restoreFile } from '../engine/project-files';
+import { captureReferences, previewFile, referenceFile, referenceContext, searchFiles, listDirectory, rollbackPreview, restoreFile } from '../engine/project-files';
 import { createTwoFilesPatch } from 'diff';
 import { Store } from './store';
 import { CommandManager } from './commands';
@@ -30,7 +30,7 @@ import { fileNameIndex } from '../engine/file-search';
 import { webLink } from '../shared/markdown';
 import { workerInput, MessagePatchReceiver, type WorkerEvent } from '../shared/worker-wire';
 import { estimateSubmissionContext, interruptedReminder, submissionAttachments, submissionMessage } from '../engine/submission-context';
-import { busyStatuses, type AppInfo, type Settings, type Snapshot, type Task, type Run, type Progress, type TaskSummary, type Approval, type Project } from '../shared/types';
+import { busyStatuses, type AppInfo, type Settings, type Snapshot, type Task, type Run, type Progress, type TaskSummary, type Approval, type FileReference, type Project } from '../shared/types';
 
 // Keep legacy identity when upgrading: macOS safeStorage keys also depend on the app name.
 const legacyDataPath = path.join(app.getPath('appData'), 'Local Code');
@@ -227,7 +227,7 @@ async function runFollowup(taskId: string, id: string) {
     if (!next) throw new FollowupUnavailableError('追加要求不存在或已生效');
     if (busyStatuses.includes(task.status)) throw new Error('请等待当前任务结束');
   } finally { releaseTasks(); }
-  return submitTask({ taskId, projectId: task.projectId, prompt: next.prompt, mode: next.mode, model: next.model, thinking: next.thinking, ...(next.reviewRunId ? { reviewRunId: next.reviewRunId } : {}), ...(next.gitReview ? { gitReview: next.gitReview } : {}) }, id);
+  return submitTask({ taskId, projectId: task.projectId, prompt: next.prompt, mode: next.mode, model: next.model, thinking: next.thinking, references: next.references, ...(next.reviewRunId ? { reviewRunId: next.reviewRunId } : {}), ...(next.gitReview ? { gitReview: next.gitReview } : {}) }, id);
 }
 const projectWorkerEvents = new Set<WorkerEvent['type']>(['managed-command', 'command-status', 'attachment-request', 'checkpoint', 'command', 'check', 'process', 'change', 'approval', 'approval-resolved']);
 function pump() {
@@ -565,10 +565,17 @@ function registerApi() {
   register('command:stop', (raw: unknown) => { const input = z.object(commandTarget).strict().parse(raw); commands.stop(commandOwner(input), input.commandId); });
   register('command:resize', (raw: unknown) => { const input = z.object({ ...commandTarget, cols: z.number().int().min(2).max(500), rows: z.number().int().min(2).max(500) }).strict().parse(raw); commands.resize(commandOwner(input), input.commandId, input.cols, input.rows); });
   register('command:output', (raw: unknown) => {
-    const input = z.object({ taskId: uuid, runId: uuid, commandId: uuid, offset: z.number().int().nonnegative().max(16777216).optional() }).strict().parse(raw);
-    const task = residentTasks.get(input.taskId), run = task?.runs?.find(r => r.id === input.runId) || store.view(input.taskId).runs.find(r => r.id === input.runId);
-    if (!run?.commands?.some(c => c.id === input.commandId)) throw new Error('命令记录不属于当前轮次');
+    const input = z.object({ ...commandTarget, offset: z.number().int().nonnegative().max(16777216).optional() }).strict().parse(raw);
+    commandOwner(input);
     return commandOutput(path.join(app.getPath('userData'), 'commands', input.taskId, input.runId), input.commandId, input.offset);
+  });
+  register('command:tail', (raw: unknown) => {
+    const input = z.object(commandTarget).strict().parse(raw);
+    const resident = residentTasks.get(input.taskId);
+    const run = resident ? resident.runs?.find(r => r.id === input.runId) : store.run(input.taskId, input.runId);
+    const command = run?.commands?.find(c => c.id === input.commandId);
+    if (!command) throw new Error('命令记录不属于当前轮次');
+    return command.tail || '';
   });
   register('changes:patch', (raw: unknown) => {
     const v = z.object({ taskId: uuid, runId: uuid.optional(), path: z.string().min(1).max(1024) }).strict().parse(raw);
@@ -720,20 +727,30 @@ function registerApi() {
     } finally { releaseTasks(); }
   });
 
-  register('task:followup', (raw: unknown) => {
-    const input = z.object({ taskId: uuid, prompt: taskPromptSchema, kind: z.enum(['queue','steer']) }).strict().parse(raw);
+  const captureSteeringReferences = async (projectId: string, references: FileReference[]) =>
+    referenceContext(await captureReferences(projectById(projectId), references));
+  register('task:followup', async (raw: unknown) => {
+    const input = z.object({ taskId: uuid, prompt: taskPromptSchema, kind: z.enum(['queue','steer']), references: z.array(referenceSchema).max(8).optional() }).strict().parse(raw);
     try {
       const task = readTask(input.taskId), run = currentRun(task);
+      const worker = active?.task === task ? active.worker : undefined;
+      if (input.references?.some(ref => ref.projectId !== task.projectId)) throw new Error('文件引用属于其他项目，请移除或重新选择');
+      if (input.kind === 'steer' && !worker) throw new Error('任务尚未开始，请使用排队发送');
+      const referenceText = worker && input.kind === 'steer' && input.references?.length
+        ? await captureSteeringReferences(task.projectId, input.references) : undefined;
       if (!busyStatuses.includes(task.status) || run?.progress?.phase === 'stopping') throw new Error('当前任务已结束或正在停止，请直接发送新要求');
+      if (input.kind === 'steer' && (active?.worker !== worker || task.currentRunId !== run?.id)) throw new Error('当前轮次已变化，请查看最新追加状态');
       if ((task.followups?.length || 0) >= 20) throw new Error('追加要求最多保留 20 条');
-      if (input.kind === 'steer' && active?.task.id !== task.id) throw new Error('任务尚未开始，请使用排队发送');
-      const value = { id: randomUUID(), prompt: input.prompt, kind: input.kind, createdAt: Date.now(), model: task.model, thinking: run?.thinking, mode: run?.mode || 'execute' as const, reviewRunId: run?.reviewRunId, ...(run?.gitReview ? { gitReview: { path: run.gitReview.path, version: run.gitReview.version } } : {}) };
+      const value = { id: randomUUID(), prompt: input.prompt, kind: input.kind, createdAt: Date.now(), model: task.model, thinking: run?.thinking, mode: run?.mode || 'execute' as const, reviewRunId: run?.reviewRunId, ...(run?.gitReview ? { gitReview: { path: run.gitReview.path, version: run.gitReview.version } } : {}), ...(input.references?.length ? { references: input.references } : {}) };
       task.followups ??= []; task.followups.push(value); persist(task);
-      if (input.kind === 'steer') active!.worker.postMessage({ type: 'steer', runId: run!.id, followup: value });
+      if (input.kind === 'steer') {
+        try { worker!.postMessage({ type: 'steer', runId: run!.id, followup: { ...value, referenceText } }); }
+        catch (error) { task.followups.pop(); persist(task); throw error; }
+      }
       return value.id;
     } finally { releaseTasks(); }
   });
-  register('task:followup-steer', (raw: unknown) => {
+  register('task:followup-steer', async (raw: unknown) => {
     const input = z.object({ taskId: uuid, runId: uuid, id: uuid }).strict().parse(raw);
     try {
       const task = readTask(input.taskId), run = currentRun(task);
@@ -741,15 +758,21 @@ function registerApi() {
         throw new Error('当前轮次已变化或正在停止，请查看最新追加状态');
       }
       const worker = active.worker;
+      const queued = task.followups?.find(item => item.id === input.id);
+      if (!queued) throw new Error('追加要求不存在或已生效');
+      if (queued.kind === 'steer') return;
+      const referenceText = queued.references?.length ? await captureSteeringReferences(task.projectId, queued.references) : undefined;
+      if (active?.worker !== worker || task.currentRunId !== input.runId || currentRun(task)?.progress?.phase === 'stopping') {
+        throw new Error('当前轮次已变化或正在停止，请查看最新追加状态');
+      }
       const queue = task.followups || [];
       const index = queue.findIndex(item => item.id === input.id);
       if (index < 0) throw new Error('追加要求不存在或已生效');
-      const queued = queue[index];
-      if (queued.kind === 'steer') return;
+      if (queue[index].kind === 'steer') return;
       const followup = { ...queued, kind: 'steer' as const };
       queue[index] = followup;
       persist(task);
-      try { worker.postMessage({ type: 'steer', runId: run.id, followup }); }
+      try { worker.postMessage({ type: 'steer', runId: run.id, followup: { ...followup, referenceText } }); }
       catch (error) {
         queue[index] = queued;
         persist(task);

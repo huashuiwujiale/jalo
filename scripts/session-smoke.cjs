@@ -12,7 +12,7 @@ const project = path.resolve(__dirname, '..');
 const load = createRequire(path.join(project, 'package.json'));
 load('tsx/cjs');
 const { SessionStore } = load('./electron/session.ts');
-const { emptyView, viewSchema } = load('./shared/session.ts');
+const { emptyView, maxDraftLength, viewKey, viewSchema } = load('./shared/session.ts');
 const { defaults } = load('./shared/types.ts');
 const { settingsSchema, submitSchema } = load('./shared/validation.ts');
 const { taskSummary, taskDetail, changeView } = load('./shared/task-wire.ts');
@@ -55,6 +55,8 @@ let delayReference=false, viewSaves=0;
 let failCopy=false, failLink=false;const copies=[],links=[];
 const commandLogs = new Map([[terminalCommand.id, 'theme-output']]), commandReads = [];
 let holdCommandRead;
+const commandTailReads = [];
+let holdCommandTail;
 ipcMain.handle('command:output', async (event, { commandId, offset = 0 }) => {
   sender(event);
   commandReads.push({ commandId, offset });
@@ -65,6 +67,17 @@ ipcMain.handle('command:output', async (event, { commandId, offset = 0 }) => {
     await new Promise(entered);
   }
   return { text: log.slice(offset), next: log.length, totalBytes: log.length, hasMore: false };
+});
+ipcMain.handle('command:tail', async (event, { taskId, runId, commandId }) => {
+  sender(event);
+  commandTailReads.push(commandId);
+  if (holdCommandTail?.commandId === commandId) {
+    const { entered } = holdCommandTail;
+    holdCommandTail = undefined;
+    await new Promise(entered);
+  }
+  const run = state.tasks.find(task => task.id === taskId).runs.find(run => run.id === runId);
+  return run.commands.find(command => command.id === commandId).tail || '';
 });
 ipcMain.handle('command:resize', event => { sender(event); });
 ipcMain.handle('app:copy-text',(event,text)=>{sender(event);if(failCopy)throw new Error('模拟复制失败');copies.push(text);});
@@ -153,11 +166,11 @@ ipcMain.handle('task:submit',(event,input)=>{
   win.webContents.send('app:update',{sequence,catalogVersion,tasks:[taskSummary(state.tasks.find(task=>task.id===id),revisions.get(id))]});return id;
 });
 function fixtureUpdate(task){revisions.set(task.id,(revisions.get(task.id)||0)+1);sequence++;catalogVersion++;win.webContents.send('app:update',{sequence,catalogVersion,tasks:[taskSummary(task,revisions.get(task.id))]});}
-ipcMain.handle('task:followup',(event,{taskId,prompt,kind})=>{
+ipcMain.handle('task:followup',(event,{taskId,prompt,kind,references})=>{
   sender(event);
   assert.equal(kind,'queue');
   const task=state.tasks.find(item=>item.id===taskId);
-  const value={id:randomUUID(),prompt,kind,createdAt:Date.now(),model:task.model,mode:task.mode||'execute'};
+  const value={id:randomUUID(),prompt,kind,createdAt:Date.now(),model:task.model,mode:task.mode||'execute',references};
   (task.followups??=[]).push(value);
   fixtureUpdate(task);
   return value.id;
@@ -183,6 +196,11 @@ const js=async code=>{try{return await win.webContents.executeJavaScript(code);}
 async function waitFor(condition){await js(`(async()=>{for(let i=0;i<400;i++){if(${condition})return;await new Promise(r=>setTimeout(r,25));}throw Error('界面条件未满足：'+${JSON.stringify(condition)});})()`);}
 const input=text=>js(`window.smokeInput(${JSON.stringify(text)})`);
 const key=(name,options={})=>js(`document.querySelector('.mention-editor').dispatchEvent(new KeyboardEvent('keydown',${JSON.stringify({key:name,bubbles:true,...options})}))`);
+const chooseSelect = (selector, value) => js(`(() => {
+  const select = document.querySelector(${JSON.stringify(selector)});
+  select.value = ${JSON.stringify(value)};
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+})()`);
 const anchorOffset=()=>js(`(()=>{const pane=document.querySelector('.conversation'),node=pane.querySelector('[data-event-id="event-20"]');return node.getBoundingClientRect().top-pane.getBoundingClientRect().top;})()`);
 async function revealEvent(id){
   await js(`(()=>{const pane=document.querySelector('.conversation');pane.scrollTop=0;pane.dispatchEvent(new Event('scroll'));})()`);
@@ -371,7 +389,30 @@ app.whenReady().then(async()=>{
   await waitFor("document.querySelector('.command-output')?.textContent==='plain-output-updated'");
   assert.deepEqual(commandReads.slice(hiddenPlainReads), [{ commandId: plainCommand.id, offset: 0 }]);
   plainCommand.status = 'completed';
+  plainCommand.tail = '未返回的旧摘要';
+  const historyCommand = { ...plainCommand, id: randomUUID(), command: 'other fixture', tail: '当前选中命令的摘要' };
+  state.tasks[0].runs[0].commands.push(historyCommand);
+  commandLogs.set(historyCommand.id, 'other command output');
   fixtureUpdate(state.tasks[0]);
+  const commandSelect = '[aria-label="选择命令输出"]';
+  await waitFor(`document.querySelector('${commandSelect}').value==='${historyCommand.id}' && document.querySelector('.command-panel details pre')?.textContent==='${historyCommand.tail}'`);
+  assert.deepEqual(commandTailReads, [historyCommand.id], 'only the visible selected command loads its summary');
+  const tailPending = new Promise(entered => { holdCommandTail = { commandId: plainCommand.id, entered }; });
+  await chooseSelect(commandSelect, plainCommand.id);
+  const releaseTail = await tailPending;
+  await chooseSelect(commandSelect, historyCommand.id);
+  await waitFor(`document.querySelector('.command-panel details pre')?.textContent==='${historyCommand.tail}'`);
+  releaseTail();
+  await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+  assert.equal(await js("document.querySelector('.command-panel details pre').textContent"), historyCommand.tail);
+  assert.equal(await js("document.querySelector('.command-panel > .command-output').textContent"), 'other command output');
+  const summariesBeforeHide = commandTailReads.length;
+  await toggle('task-panel');
+  await waitFor("!document.querySelector('.inspector').offsetWidth && !document.querySelector('.command-panel details')");
+  await chooseSelect(commandSelect, plainCommand.id);
+  assert.equal(commandTailReads.length, summariesBeforeHide);
+  await toggle('task-panel');
+  await waitFor(`document.querySelector('.command-panel details pre')?.textContent==='${plainCommand.tail}'`);
   await js("document.querySelector('.inspector-tabs button:first-child').click()");
   await waitFor("!document.querySelector('.terminal-panel')");
   if(process.env.JALO_THEME_SCREENSHOT){
@@ -521,6 +562,9 @@ app.whenReady().then(async()=>{
   await input('补充要求一');
   await js("document.querySelector('[aria-label=追加到队列]').click()");
   await waitFor("window.smokePrompt==='' && document.querySelector('.followup-prompt')?.textContent==='补充要求一'");
+  assert.equal(await js("!!document.querySelector('.reference-chips')"), false);
+  assert.deepEqual(rollbackTask.followups[0].references.map(ref => ref.path), ['a.txt', 'src/second/index.vue']);
+  await waitFor("document.querySelector('.followup-list small')?.textContent==='2 个文件引用'");
   await input('补充要求二');
   await key('Enter');
   await waitFor("document.querySelectorAll('.followup-list li').length===2");
@@ -570,23 +614,49 @@ app.whenReady().then(async()=>{
   assert.equal(await js("document.querySelector('.context-usage progress').max"),16384);
   await js("document.querySelector('.composer-context').click()");
   await js("document.querySelectorAll('.project-item')[0].click()");await waitFor("window.smokePrompt==='修改后的草稿 A'");await waitFor("document.querySelector('[aria-label=切换思考]')?.getAttribute('aria-pressed')==='false'");
+  await input('@a.txt');
+  await waitFor("document.querySelector('.mention-menu [role=option]')?.textContent.includes('a.txt')");
+  await key('Enter');
+  await waitFor("document.querySelector('.reference-chips')?.textContent.includes('a.txt')");
+  await input('@index');
+  await waitFor("document.querySelectorAll('.mention-menu [role=option]').length===2");
+  await key('ArrowDown');
+  await key('Enter');
+  await waitFor("document.querySelector('.reference-chips')?.textContent.includes('index.vue · 整个文件')");
+  await input('修改后的草稿 A');
   assert.match(await js("document.querySelector('.reference-chips').textContent"),/a.txt/);
   await waitFor("document.querySelector('[data-event-id=\"event-20\"]') && Math.abs(document.querySelector('[data-event-id=\"event-20\"]').getBoundingClientRect().top-document.querySelector('.conversation').getBoundingClientRect().top)<3");
-  await js("document.querySelector('.continuation-action').click()");
-  await waitFor("Array.from(document.querySelectorAll('.continuation-modal button')).some(button=>button.classList.contains('primary') && !button.disabled)");
+  await chooseSelect('#composer-mode', 'plan');
+  const openContinuation = () => js("document.querySelector('.continuation-action').click()");
+  const closeContinuation = () => js("document.querySelector('.continuation-modal header button').click()");
+  const continuationMode = '.continuation-mode-confirm input';
+  await openContinuation();
+  await waitFor(`document.querySelector('${continuationMode}')`);
+  assert.match(await js("document.querySelector('.continuation-modal').textContent"), /沿用上一轮的执行模式。.*可修改项目文件/);
+  assert.match(await js("document.querySelector('.continuation-mode-confirm').textContent"), /当前为计划模式.*以执行模式续接/);
+  assert.equal(await js("document.querySelector('.continuation-modal .primary').disabled"), true);
+  const resumesBefore = resumedInputs.length;
+  await js("document.querySelector('.continuation-modal .primary').click()");
+  assert.equal(resumedInputs.length, resumesBefore);
+  await js(`document.querySelector('${continuationMode}').click()`);
+  await js("document.querySelector('.continuation-modal footer button').click()");
+  await waitFor(`document.querySelector('${continuationMode}') && !document.querySelector('${continuationMode}').checked && document.querySelector('.continuation-modal .primary').disabled`);
+  await js(`document.querySelector('${continuationMode}').click()`);
+  await waitFor("!document.querySelector('.continuation-modal .primary').disabled");
   await waitFor("document.querySelector('.continuation-modal').textContent.includes('续接占用约')");
   assert.match(await js("document.querySelector('.continuation-modal').textContent"), /文件引用/);
   await js("document.querySelector('.continuation-modal .primary').click()");
-  await waitFor("document.querySelector('.continuation-modal [role=alert]')?.textContent.includes('模拟续接引用版本已变化')");
+  await waitFor("Array.from(document.querySelectorAll('.continuation-modal [role=alert]')).some(alert=>alert.textContent.includes('模拟续接引用版本已变化'))");
   assert.ok(resumedInputs.at(-1).references.some(reference => reference.projectId === p && reference.path === 'a.txt'));
-  await js("document.querySelector('.continuation-modal header button').click()");
+  assert.equal(estimateRequests.filter(request => request.input.continuation).at(-1).input.mode, 'execute');
+  await closeContinuation();
+  await chooseSelect('#composer-mode', 'execute');
+  await openContinuation();
+  await waitFor("!document.querySelector('.continuation-modal .primary').disabled");
+  assert.equal(await js(`!!document.querySelector('${continuationMode}')`), false);
+  await closeContinuation();
   assert.match(await js("document.querySelector('.reference-chips').textContent"), /a.txt/);
   assert.equal(await js("window.smokePrompt"), '修改后的草稿 A');
-  const chooseSelect = (selector, value) => js(`(() => {
-    const select = document.querySelector(${JSON.stringify(selector)});
-    select.value = ${JSON.stringify(value)};
-    select.dispatchEvent(new Event('change', { bubbles: true }));
-  })()`);
   await chooseSelect('#composer-mode', 'plan');
   await chooseSelect('[aria-label="改动来源"]', 'git');
   await waitFor("Array.from(document.querySelectorAll('.diff-line-text')).some(button=>button.textContent==='+new')");
@@ -642,6 +712,25 @@ app.whenReady().then(async()=>{
   assert.equal(await js("window.smokePrompt.length"), 16001);
   await input('a'.repeat(16000) + ' ');
   await waitFor("!document.querySelector('.composer-limit') && !document.querySelector('[aria-label=发送任务]').disabled");
+  const referencePath = 'src/first/index.vue';
+  const exactPrefix = 'a'.repeat(maxDraftLength - referencePath.length - 2) + ' ';
+  const tooLong = 'a' + exactPrefix + '@index';
+  await input(tooLong);
+  await waitFor("document.querySelectorAll('.mention-menu [role=option]').length===2");
+  await key('Enter');
+  await waitFor("document.querySelector('.mention-menu [role=alert]')?.textContent.includes('字符上限')");
+  assert.equal(await js("window.smokePrompt"), tooLong);
+  assert.equal(await js("!!document.querySelector('.reference-chips')"), false);
+  await input(exactPrefix + '@index');
+  await waitFor("document.querySelectorAll('.mention-menu [role=option]').length===2");
+  await key('Enter');
+  await waitFor(`window.smokePrompt.length===${maxDraftLength} && window.smokePrompt.endsWith('${referencePath} ')`);
+  await waitFor("document.querySelector('.reference-chips')?.textContent.includes('index.vue')");
+  const savedDraft = () => JSON.parse(fs.readFileSync(path.join(home, 'ui-session.json'), 'utf8')).views[viewKey(p, '')];
+  for (let i = 0; i < 80 && savedDraft()?.prompt.length !== maxDraftLength; i++) await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(savedDraft()?.prompt, exactPrefix + referencePath + ' ');
+  assert.equal(savedDraft().references[0].path, referencePath);
+  await js("document.querySelector('.reference-chips [aria-label=移除引用]').click()");
   await input('新任务草稿');
   await key('Enter',{metaKey:true});
   await waitFor(`window.smokePrompt===${JSON.stringify('新任务草稿\n')}`);

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { filterTasks, pageTaskEvents } from './task-history';
-import type { Change, ChangeView, Run, RunView, StreamState, Task, TaskDetail, TaskSummary } from './types';
+import type { Change, ChangeView, CommandSession, CommandView, Run, RunView, StreamState, Task, TaskDetail, TaskSummary } from './types';
 
 const patches = new WeakMap<Change, { patch: string; version: string }>();
 const requests = new WeakMap<Task, { events: Task['events']; eventCount: number; runCount: number; texts: Set<string> }>();
@@ -26,9 +26,12 @@ export function markUnverifiedWrites(run: Run): boolean {
   }
   return changed;
 }
+export function commandView({ tail, ...command }: CommandSession & { hasTail?: boolean }): CommandView {
+  return tail ? { ...command, hasTail: true } : command;
+}
 export function runView(run: Run): RunView {
-  const { references, changes, attachmentContent, planText, gitReview, handoff, continuation, ...data } = run;
-  return { ...data, ...(handoff ? { hasHandoff: true } : {}), ...(continuation ? { continuation: { runId: continuation.runId } } : {}), references: references.map(({ content, ...reference }) => reference),
+  const { references, changes, attachmentContent, planText, gitReview, handoff, continuation, commands, ...data } = run;
+  return { ...data, ...(commands ? { commands: commands.map(commandView) } : {}), ...(handoff ? { hasHandoff: true } : {}), ...(continuation ? { continuation: { runId: continuation.runId } } : {}), references: references.map(({ content, ...reference }) => reference),
     changes: changes.map(change => ({ ...changeView(change), id: change.id, runId: change.runId, state: change.state, check: change.check, revertedAt: change.revertedAt,
       ...(change.pendingWrite ? { hasPendingWrite: true } : {}) })),
     ...(gitReview ? { gitReview: { path: gitReview.path, version: gitReview.version } } : {}), hasPlan: !!planText?.trim() };

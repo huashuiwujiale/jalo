@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { EngineEvent, Message, Settings, Task, Progress, Followup, Mode } from '../shared/types';
+import type { EngineEvent, Message, Settings, Task, Progress, Mode } from '../shared/types';
+import type { SteeringRequest } from './steering';
 import type { Completion, ModelProvider, ToolDefinition } from './provider';
 import { EditMatchError, type ToolRegistry } from './tools';
 import { compactContext, contextUsage, ContextBudgetError } from './context';
@@ -23,7 +24,7 @@ export const chatPrompt = '你是 Jalo，本轮为无项目对话。根据对话
 export const runnerPrompt = (mode: Mode) => systemPrompt + '\n' + (mode === 'plan' ? '当前为计划模式，只能读取、搜索和查看差异。输出目标文件、实施步骤、验收条件，等待用户按计划执行。不能声称已修改。' : mode === 'review' ? '当前为审查模式，只审查本轮提供的实际差异，给出有文件和行号依据的问题。禁止自动修复或运行命令。' : '当前为执行模式。修改后要重新读取核验，语法通过不等于业务验收完成。');
 class RunLimitError extends Error { constructor(public reason: 'steps' | 'output', message: string) { super(message); } }
 export class TaskRunner {
-  constructor(private provider: ModelProvider, private tools: ToolRegistry | undefined, private settings: Settings, private emit: (event: EngineEvent) => void, private signal: AbortSignal, private takeFollowups: () => Followup[] = () => []) {}
+  constructor(private provider: ModelProvider, private tools: ToolRegistry | undefined, private settings: Settings, private emit: (event: EngineEvent) => void, private signal: AbortSignal, private takeFollowups: () => SteeringRequest[] = () => []) {}
   private notice(text: string) { this.emit({ type: 'event', event: { id: randomUUID(), at: Date.now(), kind: 'notice', text } }); }
   private progress(phase: Progress['phase'], step?: number, tool?: string) { this.emit({ type: 'progress', progress: { phase, since: Date.now(), step, maxSteps: this.settings.maxSteps, tool } }); }
   async run(task: Pick<Task, 'messages'>, checkCapability = true) {
@@ -31,9 +32,11 @@ export class TaskRunner {
     const tools = this.tools;
     const definitions = tools?.toolDefinitions() || [];
     const evidence = () => tools?.evidence() ?? { successfulTools: [], changedFiles: [] };
-    const applyFollowups = (values: Followup[]) => {
+    const applyFollowups = (values: SteeringRequest[]) => {
       if (!values.length) return false;
-      messages.push(...values.map(value => ({ role: 'user' as const, content: value.prompt })));
+      messages.push(...values.map(value => ({
+        role: 'user' as const, content: value.referenceText ? `${value.prompt}\n\n${value.referenceText}` : value.prompt,
+      })));
       this.emit({ type: 'messages', messages });
       for (const value of values) this.emit({ type: 'followup-applied', id: value.id });
       this.notice('补充要求已接收，接下来按最新要求继续。');

@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Api, FileReference, Project } from '../shared/types';
+import { maxDraftLength } from '../shared/session';
 import { FileIcon } from './file-tree';
 import { insertMention, mentionAt, type Mention } from './mentions';
 import { editorText, editorSelection, selectEditor, renderEditor, insertEditorText } from './mention-editor';
@@ -44,14 +45,14 @@ export function MentionInput({api,project,value,references,onChange,onChoose,onP
   }
   function changed(element:HTMLDivElement) {
     if(disabled || pending)return;
-    const text=editorText(element).slice(0,100000);
+    const text=editorText(element).slice(0,maxDraftLength);
     if(!composing.current)suppressed.current=false;
     onChange(text); locate(element);
   }
   function pasteText(text:string) {
     const element=input.current;
     if(!element || disabled || pending)return;
-    const selection=editorSelection(element), available=100000-editorText(element).length+(selection ? selection.end-selection.start : 0);
+    const selection=editorSelection(element), available=maxDraftLength-editorText(element).length+(selection ? selection.end-selection.start : 0);
     insertEditorText(element,text.replace(/\r\n?/g,'\n').slice(0,Math.max(0,available)));
   }
   function copySelection(e:React.ClipboardEvent<HTMLDivElement>,cut=false) {
@@ -63,12 +64,17 @@ export function MentionInput({api,project,value,references,onChange,onChoose,onP
   async function choose(path:string) {
     if(!mention || !project || pending || !canAdd)return;
     const before=value, selected=mention, id=generation.current;
+    const next=insertMention(before,selected,path);
+    if(next.text.length > maxDraftLength){
+      setError(`插入文件路径会超过草稿的 ${maxDraftLength.toLocaleString()} 字符上限，请先缩短草稿。`);
+      return;
+    }
     setPending(true);onPending(true);setError('');
     try {
       const ref=await api.referenceFile({projectId:project.id,path});
       if(id!==generation.current || liveValue.current!==before)return;
       onChoose(ref);
-      const next=insertMention(before,selected,path);onChange(next.text);setMention(undefined);suppressed.current=true;
+      onChange(next.text);setMention(undefined);suppressed.current=true;
       requestAnimationFrame(()=>{if(input.current){input.current.focus();selectEditor(input.current,{start:next.caret,end:next.caret});}});
     }catch(e){if(id===generation.current)setError(e instanceof Error?e.message:String(e));}
     finally{if(id===generation.current){setPending(false);onPending(false);}}

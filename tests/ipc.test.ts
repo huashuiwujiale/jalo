@@ -106,9 +106,14 @@ test('main IPC creates linked runs, persists checkpoints before acknowledgement,
     const queuedRequest = await invoke('task:followup',{taskId,prompt:'下一轮继续解释',kind:'queue'});
     assert.equal((await invoke('task:detail',taskId)).followups[0].id,queuedRequest);
     await invoke('task:followup-cancel',{taskId,id:queuedRequest});
-    const pending = await invoke('task:followup',{taskId,prompt:'引导已排队的要求',kind:'queue'});
+    await assert.rejects(invoke('task:followup',{taskId,prompt:'错误项目',kind:'queue',references:[{...ref,projectId:randomUUID()}]}), /其他项目/);
+    const staleRequest = await invoke('task:followup',{taskId,prompt:'引用过期',kind:'queue',references:[{...ref,version:version('old file')}]});
+    const pending = await invoke('task:followup',{taskId,prompt:'引导已排队的要求',kind:'queue',references:[ref]});
     const currentRunId = (await invoke('task:detail',taskId)).currentRunId;
     const steerInput = {taskId,runId:currentRunId,id:pending};
+    await assert.rejects(invoke('task:followup-steer',{...steerInput,id:staleRequest}), /文件已被外部修改/);
+    assert.equal((await invoke('task:detail',taskId)).followups.find((item:any)=>item.id===staleRequest).kind, 'queue');
+    await invoke('task:followup-cancel',{taskId,id:staleRequest});
     await assert.rejects(invoke('task:followup-steer',{...steerInput,runId:randomUUID()}),/轮次已变化/);
     const pendingBefore = (await invoke('task:detail',taskId)).followups[0];
     assert.equal(pendingBefore.kind,'queue');
@@ -116,6 +121,8 @@ test('main IPC creates linked runs, persists checkpoints before acknowledgement,
     await invoke('task:followup-steer',steerInput);
     assert.deepEqual((await invoke('task:detail',taskId)).followups,[{...pendingBefore,kind:'steer'}]);
     assert.equal(workers.at(-1).sent.filter((m:any)=>m.type==='steer'&&m.followup.id===pending).length,1);
+    assert.match(workers.at(-1).sent.find((m:any)=>m.type==='steer'&&m.followup.id===pending).followup.referenceText, /文件引用 a\.txt/);
+    assert.ok(!('referenceText' in (await invoke('task:detail',taskId)).followups[0]));
     workers.at(-1).emit('message',{type:'followup-applied',id:pending,runId:currentRunId});
     const afterSteer = await invoke('task:detail',taskId);
     assert.deepEqual(afterSteer.followups,[]);
@@ -157,7 +164,12 @@ test('main IPC creates linked runs, persists checkpoints before acknowledgement,
     const firstInput=worker.sent.find((m:any)=>m.type==='start').input;
     const commandId = randomUUID(), commandDir = worker.sent.find((m:any)=>m.type==='start').commandDirectory;
     await fs.mkdir(commandDir,{recursive:true});await fs.writeFile(path.join(commandDir,commandId+'.log'),'command output');
-    worker.emit('message',{type:'command',runId:run.id,command:{id:commandId,command:'printf test',cwd:root,startedAt:1,status:'completed',exitCode:0}});
+    worker.emit('message',{type:'command',runId:run.id,command:{id:commandId,command:'printf test',cwd:root,startedAt:1,status:'completed',exitCode:0,tail:'sample command summary'}});
+    const command = (await invoke('task:detail',taskId)).runs[0].commands[0];
+    assert.equal(command.hasTail, true);
+    assert.ok(!('tail' in command));
+    assert.equal(await invoke('command:tail',{taskId,runId:run.id,commandId}), 'sample command summary');
+    await assert.rejects(invoke('command:tail',{taskId,runId:run.id,commandId:randomUUID()}),/不属于/);
     assert.equal((await invoke('command:output',{taskId,runId:run.id,commandId})).text,'command output');
     await assert.rejects(invoke('command:output',{taskId,runId:run.id,commandId:randomUUID()}),/不属于/);
     await assert.rejects(invoke('command:output',{taskId,runId:run.id,commandId,offset:-1}));
@@ -362,12 +374,17 @@ test('main IPC creates linked runs, persists checkpoints before acknowledgement,
     const oldTaskId=randomUUID(), oldRunId=randomUUID(), archiveDb=new DatabaseSync(path.join(userData,'local-code.sqlite'));
     const sourceCatalog=archiveDb.prepare('SELECT * FROM task_catalog WHERE id=?').get(gitTask)!;
     const oldSummary={...JSON.parse(String(sourceCatalog.data)),id:oldTaskId,createdAt:0,eventCount:0,requestCount:0,currentRunId:oldRunId,runIds:[oldRunId]};
-    const oldRun={...JSON.parse(String(archiveDb.prepare('SELECT data FROM runs WHERE id=?').get(gitDetail.currentRunId)!.data)),id:oldRunId,taskId:oldTaskId};
-    const oldView={...JSON.parse(String(sourceCatalog.view)),id:oldTaskId,createdAt:0,currentRunId:oldRunId,runs:[{...gitDetail.runs[0],id:oldRunId,taskId:oldTaskId}],followups:[]};
+    const archivedCommand = { id: randomUUID(), command: 'printf saved', cwd: root, startedAt: 1, status: 'completed', tail: 'legacy summary without a log' };
+    const oldRun={...JSON.parse(String(archiveDb.prepare('SELECT data FROM runs WHERE id=?').get(gitDetail.currentRunId)!.data)),id:oldRunId,taskId:oldTaskId,commands:[archivedCommand]};
+    const oldView={...JSON.parse(String(sourceCatalog.view)),id:oldTaskId,createdAt:0,currentRunId:oldRunId,runs:[{...gitDetail.runs[0],id:oldRunId,taskId:oldTaskId,commands:[archivedCommand]}],followups:[]};
     archiveDb.prepare('INSERT INTO runs (id,data) VALUES (?,?)').run(oldRunId,JSON.stringify(oldRun));
     archiveDb.prepare('INSERT INTO task_catalog (id,project_id,archived,title,data,view,requests,recovery) VALUES (?,?,?,?,?,?,?,?)').run(oldTaskId,project.id,0,'old git review',JSON.stringify(oldSummary),JSON.stringify(oldView),'[]',0);
     archiveDb.close();
     assert.deepEqual(await invoke('changes:patch',{taskId:oldTaskId,runId:oldRunId,path:'a.txt'}),{patch:gitTarget.patch,version:gitTarget.version});
+    const archivedMetadata = (await invoke('task:detail',oldTaskId)).runs[0].commands[0];
+    assert.equal(archivedMetadata.hasTail, true);
+    assert.ok(!('tail' in archivedMetadata));
+    assert.equal(await invoke('command:tail',{taskId:oldTaskId,runId:oldRunId,commandId:archivedCommand.id}), archivedCommand.tail);
     await fs.writeFile(path.join(root,'a.txt'),'old');
     // Saving failures must stop a worker before any successful checkpoint acknowledgement.
     const failedId=await invoke('task:submit',{projectId:project.id,prompt:'checkpoint failure',mode:'execute'});
@@ -467,13 +484,16 @@ test('main IPC creates linked runs, persists checkpoints before acknowledgement,
 
     const followTask = await invoke('task:submit',{projectId:project.id,prompt:'完成后追加',mode:'plan',thinking:'off'});
     const followWorker=workers.at(-1), followRun=(await invoke('task:detail',followTask)).currentRunId;
-    await invoke('task:followup',{taskId:followTask,prompt:'这是自动开始的下一轮',kind:'queue'});
+    const followRef = await invoke('files:reference',{projectId:project.id,path:'a.txt'});
+    await invoke('task:followup',{taskId:followTask,prompt:'这是自动开始的下一轮',kind:'queue',references:[followRef]});
     const lateSteer = await invoke('task:followup',{taskId:followTask,prompt:'本轮结束前没收到的引导',kind:'queue'});
     await invoke('task:followup-steer',{taskId:followTask,runId:followRun,id:lateSteer});
     followWorker.emit('message',{type:'done',status:'completed',runId:followRun,result:'计划完成'});
     for(let i=0;i<50&&workers.at(-1)===followWorker;i++)await new Promise(r=>setTimeout(r,5));
     const nextStart=workers.at(-1).sent.find((m:any)=>m.type==='start');
     assert.equal(nextStart.settings.thinking,'off');assert.deepEqual(nextStart.input.followups,[]);
+    assert.deepEqual(nextStart.input.run.references, [followRef]);
+    assert.match(nextStart.input.messages.at(-1).attachment.content, /整文件引用 "a\.txt"/);
     const resumedContext=await invoke('task:detail',followTask);assert.notEqual(resumedContext.currentRunId,followRun);assert.equal(resumedContext.runs.at(-1).input,'这是自动开始的下一轮');
     assert.deepEqual(resumedContext.followups.map(({id,kind}:any)=>({id,kind})),[{id:lateSteer,kind:'queue'}]);
     await invoke('task:followup-cancel',{taskId:followTask,id:lateSteer});
