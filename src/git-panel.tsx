@@ -1,16 +1,21 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import type { Api, Project, GitReview } from '../shared/types';
 import { diffLines } from '../shared/diff-lines';
 import { useRemoteResource } from './remote-resource';
 
-export function GitPanel({ api, project, refreshToken, locked, preview, review }: { api: Api; project?: Project; refreshToken: string; locked: boolean; preview: (path: string, line?: number) => void; review: (target: GitReview, prompt: string) => void }) {
+export function GitPanel({ api, project, visible, refreshToken, locked, preview, review }: {
+  api: Api; project?: Project; visible: boolean; refreshToken: string; locked: boolean;
+  preview: (path: string, line?: number) => void; review: (target: GitReview, prompt: string) => void;
+}) {
   const [refresh, setRefresh] = useState(0), [chosen, choose] = useState('');
   const [selection, select] = useState({ version: '', anchor: 0, start: 0, end: 0 });
-  const key = project ? `${project.id}:${refresh}:${refreshToken}` : '';
+  const key = visible && project ? `${project.id}:${refresh}:${refreshToken}` : '';
   const status = useRemoteResource(key, () => api.gitStatus(project!.id));
   const file = status.value?.files.find(f => f.path === chosen) || status.value?.files[0];
   const patch = useRemoteResource(file ? `${key}:${file.path}` : '', () => api.gitPatch({ projectId: project!.id, path: file!.path }));
-  const lines = diffLines(patch.value?.patch || ''), selected = selection.version === patch.value?.version;
+  const text = patch.value?.patch;
+  const lines = useMemo(() => text ? diffLines(text) : [], [text]);
+  const selected = selection.version === patch.value?.version;
   const ask = () => {
     if (!patch.value || !file) return;
     const excerpt = selected ? lines.slice(selection.start, selection.end + 1).map(l => `${l.oldLine ?? '—'} → ${l.newLine ?? '—'} ${l.text}`).join('\n') : '';

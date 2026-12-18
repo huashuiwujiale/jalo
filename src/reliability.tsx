@@ -112,13 +112,16 @@ function RollbackControl({ project, taskId, runId, path, locked, fail }: { proje
     {rollback && <div className="modal-backdrop"><section className="reference-modal rollback-modal" role="dialog" aria-modal="true" aria-label="确认文件回退"><header><div><strong>回退预览 · {rollback.path}</strong><small title={project.path}>{project.name} · {project.path}</small></div></header><p>确认前会再次检查版本；如有外部或后续修改，将拒绝覆盖。{rollback.createsRecoveryCopy && '这是新建文件，将先保存可恢复副本再移除。'}</p><pre className="diff">{rollback.patch}</pre><footer><button disabled={working} onClick={() => setRollback(undefined)}>取消</button><button className="primary" disabled={working || locked} onClick={() => void confirm()}>确认回退</button></footer></section></div>}
   </>;
 }
-export function RunPanel({ project, task, runId, selectRun, locked, fail, preview }: { project?: Project; task?: TaskDetail; runId: string; selectRun: (id: string) => void; locked: boolean; fail: (e: unknown) => void; preview: (path: string) => void }) {
+export function RunPanel({ project, task, runId, selectRun, locked, visible, fail, preview }: {
+  project?: Project; task?: TaskDetail; runId: string; selectRun: (id: string) => void; locked: boolean;
+  visible: boolean; fail: (e: unknown) => void; preview: (path: string) => void;
+}) {
   const [scope, setScope] = useState<'run' | 'task'>('run'), [file, setFile] = useState('');
   const run = task?.runs?.find(r => r.id === runId) || task?.runs?.at(-1);
   const changes = scope === 'run' ? run?.gitReview ? [{ path: run.gitReview.path, changed: true, patchVersion: run.gitReview.version }] : run?.changes.filter(c => c.state === 'written' && c.changed) || [] : task?.changes || [];
   const change = changes.find(c => c.path === file) || changes[0];
   const patchKey = task && change ? `${task.id}:${scope}:${scope === 'run' ? run?.id : ''}:${change.path}:${change.patchVersion}` : '';
-  const patch = useRemoteResource(patchKey, async () => {
+  const patch = useRemoteResource(visible ? patchKey : '', async () => {
     const value = await api.changePatch({ taskId: task!.id, ...(scope === 'run' ? { runId: run!.id } : {}), path: change!.path });
     if (value.version !== change!.patchVersion) throw new Error('差异已更新，请重新选择文件');
     return value.patch;

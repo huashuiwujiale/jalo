@@ -70,8 +70,10 @@ ipcMain.handle('app:copy-text',(event,text)=>{sender(event);if(failCopy)throw ne
 ipcMain.handle('app:open-link',(event,url)=>{sender(event);if(failLink)throw new Error('模拟打开失败');links.push(url);});
 ipcMain.handle('runs:plan',(event,input)=>{sender(event);return state.tasks.find(task=>task.id===input.taskId).runs.find(run=>run.id===input.runId).planText;});
 let holdRollbackPreview;
+const changeReads = [];
 ipcMain.handle('changes:patch', (event, input) => {
   sender(event);
+  changeReads.push(input);
   const change = state.tasks.find(task => task.id === input.taskId).runs.find(run => run.id === input.runId).changes.find(change => change.path === input.path);
   return { patch: change.patch, version: changeView(change).patchVersion };
 });
@@ -86,12 +88,15 @@ ipcMain.handle('files:list',(event,input)=>{sender(event);return projectFiles.li
 ipcMain.handle('files:preview',(event,input)=>{sender(event);return projectFiles.previewFile(fixture(input.projectId).path,input.path,input.startLine);});
 ipcMain.handle('files:reference',async(event,input)=>{sender(event);if(delayReference)await new Promise(r=>setTimeout(r,400));return projectFiles.referenceFile(fixture(input.projectId),input.path);});
 const gitVersion = 'b'.repeat(64);
+const gitReads = [];
 ipcMain.handle('git:status', event => {
   sender(event);
+  gitReads.push('status');
   return { available: true, truncated: false, files: [{ path: 'a.txt', index: ' ', workingTree: 'M' }] };
 });
 ipcMain.handle('git:patch', (event, { path }) => {
   sender(event);
+  gitReads.push('patch');
   return { path, version: gitVersion, truncated: false, deleted: false, patch: '--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n' };
 });
 ipcMain.handle('app:snapshot',event=>{sender(event);return catalog();});
@@ -515,6 +520,18 @@ app.whenReady().then(async()=>{
   await js(`(()=>{const select=document.querySelector('[aria-label="选择轮次"]');select.selectedIndex=2;select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   await waitFor("document.querySelector('.rollback-button') && !document.querySelector('.rollback-button').disabled");
   assert.match(await js("document.querySelector('.run-result').textContent"),/修改已写入/);
+  await waitFor("document.querySelector('.inspector .diff')?.textContent.includes('+sample')");
+  await toggle('task-panel');
+  await waitFor("!document.querySelector('.inspector').offsetWidth");
+  const hiddenChanges = changeReads.length;
+  rollbackRun.changes[0].patch += '\n+late diff';
+  rollbackRun.changes[0].check.message = '新的核验记录';
+  fixtureUpdate(rollbackTask);
+  await waitFor("document.querySelector('.inspector .run-result')?.textContent.includes('新的核验记录')");
+  assert.equal(changeReads.length, hiddenChanges);
+  await toggle('task-panel');
+  await waitFor("document.querySelector('.inspector .diff')?.textContent.includes('+late diff')");
+  assert.equal(changeReads.length, hiddenChanges + 1);
   await js("document.querySelector('.rollback-button').click()");
   await waitFor("document.querySelector('.rollback-modal header small')?.textContent.startsWith('A · ')");
   await js("document.querySelector('.rollback-modal footer button').click()");
@@ -555,6 +572,19 @@ app.whenReady().then(async()=>{
   await chooseSelect('[aria-label="改动来源"]', 'git');
   await waitFor("Array.from(document.querySelectorAll('.diff-line-text')).some(button=>button.textContent==='+new')");
   await js("Array.from(document.querySelectorAll('.diff-line-text')).find(button=>button.textContent==='+new').click()");
+  await toggle('task-panel');
+  await waitFor("!document.querySelector('.inspector').offsetWidth");
+  const hiddenGit = gitReads.length;
+  rollbackTask.status = 'running';
+  fixtureUpdate(rollbackTask);
+  await waitFor("document.querySelector('.task-heading .status-tag.running')");
+  rollbackTask.status = 'completed';
+  fixtureUpdate(rollbackTask);
+  await waitFor("document.querySelector('.task-heading .status-tag.completed')");
+  assert.equal(gitReads.length, hiddenGit);
+  await toggle('task-panel');
+  await waitFor("Array.from(document.querySelectorAll('.git-controls button')).some(button=>button.textContent==='审查所选差异')");
+  assert.deepEqual(gitReads.slice(hiddenGit), ['status', 'patch']);
   await js("Array.from(document.querySelectorAll('.git-controls button')).find(button=>button.textContent==='审查所选差异').click()");
   await waitFor("document.querySelector('#composer-mode').value==='review'");
   assert.equal(await js("window.smokePrompt"), '修改后的草稿 A');
