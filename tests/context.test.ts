@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { compactContext, contextUsage } from '../engine/context';
 import { instructionDivider } from '../engine/tools';
 import { modelMessages } from '../shared/context';
-import { ContextMeter } from '../src/context-usage';
+import { ContextBudgetNotice, ContextMeter } from '../src/context-usage';
 import type { Message } from '../shared/types';
 
 let id = 0;
@@ -81,8 +81,24 @@ test('internal memory persists through JSON but is excluded from model payload a
   assert.ok(usage.toolTokens>0);assert.equal(usage.safetyReserve,1639);
   const html=renderToStaticMarkup(React.createElement(ContextMeter,{usage:{...usage,compactions:2,beforeTokens:9000}}));
   assert.match(html,/估算/);assert.match(html,/压缩 2 次/);assert.match(html,/输出预留/);assert.match(html,/9,000/);
-  const draft=renderToStaticMarkup(React.createElement(ContextMeter,{nextLimit:8192,draft:'测试'}));
-  assert.match(draft,/下一轮上下文上限约 8,192 Token/);assert.match(draft,/草稿文字约 3 Token/);assert.doesNotMatch(draft,/预算占用/);
+  const draft=renderToStaticMarkup(React.createElement(ContextMeter,{forecast:{
+    usage, estimate: { usage, historyTokens: 100, referenceTokens: 40, includesModelLimit: false },
+    draftTokens: 3, loading: false, retry() {},
+  }}));
+  assert.match(draft,/下一轮上下文估算/);
+  assert.match(draft,/其中草稿文字/);
+  assert.match(draft,/其中历史消息/);
+  assert.match(draft,/其中文件引用/);
+  assert.match(draft,/尚未获取模型上限/);
+});
+
+test('draft forecast warns at 80 percent, distinguishes overflow and explains invalid output limits', () => {
+  const usage = { inputTokens: 499, toolTokens: 100, outputReserve: 100, safetyReserve: 200, contextLength: 1000, beforeTokens: 499, compactions: 0 };
+  const render = (extra = {}) => renderToStaticMarkup(React.createElement(ContextBudgetNotice, { usage: { ...usage, ...extra } }));
+  assert.equal(render(), '');
+  assert.match(render({ inputTokens: 500 }), /80%.*接近上下文上限/s);
+  assert.match(render({ inputTokens: 800 }), /110%.*已超出预算/s);
+  assert.match(render({ outputReserve: 500 }), /最大输出需小于上下文容量的一半/);
 });
 
 test('oversized latest reads retain source lines and complete tool pairs instead of only a summary', () => {

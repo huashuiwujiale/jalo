@@ -19,7 +19,7 @@ edit_file 的 oldText 是精确原文，不是正则表达式，不得添加正�
 仅使用文件工具进行代码修改，以确保修改记录可追踪。不要用终端命令修改源文件。
 show_changes 的差异范围以当前模式和捕获目标为准，不能据此推断其他 Git 改动。`;
 const probe: ToolDefinition = { type: 'function', function: { name: 'capability_check', description: '验证工具调用结构，必须传入 ok=true，不执行系统操作。', parameters: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false } } };
-const chatPrompt = '你是 Jalo，本轮为无项目对话。根据对话中提供的信息回答、解释或给出代码示例。当前没有文件、Git 或终端工具，请勿声称已访问本机或执行操作。';
+export const chatPrompt = '你是 Jalo，本轮为无项目对话。根据对话中提供的信息回答、解释或给出代码示例。当前没有文件、Git 或终端工具，请勿声称已访问本机或执行操作。';
 export const runnerPrompt = (mode: Mode) => systemPrompt + '\n' + (mode === 'plan' ? '当前为计划模式，只能读取、搜索和查看差异。输出目标文件、实施步骤、验收条件，等待用户按计划执行。不能声称已修改。' : mode === 'review' ? '当前为审查模式，只审查本轮提供的实际差异，给出有文件和行号依据的问题。禁止自动修复或运行命令。' : '当前为执行模式。修改后要重新读取核验，语法通过不等于业务验收完成。');
 class RunLimitError extends Error { constructor(public reason: 'steps' | 'output', message: string) { super(message); } }
 export class TaskRunner {

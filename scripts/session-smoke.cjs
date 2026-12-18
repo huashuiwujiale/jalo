@@ -28,6 +28,7 @@ const state={projects:[{id:p,name:'A',path:'/fixture/a'},{id:q,name:'B',path:'/f
 let thinkingSupported=true;
 const submittedInputs=[];
 const resumedInputs=[];
+const estimateRequests=[];
 const markdownCode='  const text = "<tag> & data";\n'+'  // '+ 'long-code '.repeat(90)+'\n';
 const markdownText='# Markdown 验收\n\n**重点说明**和 `行内代码`。\n\n1. 读取\n2. 修改\n\n> 验收后再确认。\n\n```ts\n'+markdownCode+'```\n\n| 项目 | 状态 |\n| --- | --- |\n| 测试 | 通过 |\n\n- [x] 已完成\n\n[网页](https://example.com/docs) [禁止的链接](file:///etc/passwd)\n\n![图片](https://example.com/pixel)';
 state.tasks[0].events.find(event=>event.id==='event-46').text='# 用户原文\n**保持原样**';
@@ -104,6 +105,20 @@ ipcMain.handle('app:info',event=>{sender(event);return {version:load('./package.
 ipcMain.handle('models:list',event=>{sender(event);return [{key:'mock',name:'Mock',size:1,maxContext:16384,toolUse:true,...(thinkingSupported?{thinking:{default:true}}:{}),instances:[]}];});
 ipcMain.handle('settings:save',(event,input)=>{sender(event);state.settings=settingsSchema.parse(input);win.webContents.send('app:update',{sequence:++sequence,tasks:[],settings:state.settings});});
 ipcMain.handle('task:detail',(event,id)=>{sender(event);return taskDetail(state.tasks.find(task=>task.id===id),revisions.get(id)||0);});
+ipcMain.handle('task:estimate-context', (event, request) => {
+  sender(event);
+  estimateRequests.push(request);
+  const { input, modelMaxContext } = request;
+  assert.ok(!('prompt' in input), 'typing stays in the renderer');
+  const contextLength = Math.min(state.settings.contextLength, modelMaxContext ?? state.settings.contextLength);
+  const historyTokens = input.taskId && !input.continuation && !input.planRunId && input.mode !== 'review' ? 900 : 0;
+  const referenceTokens = (input.references?.length || 0) * 90;
+  const toolTokens = input.projectId ? 1500 : 0;
+  const inputTokens = 700 + historyTokens + referenceTokens + toolTokens;
+  return { historyTokens, referenceTokens, includesModelLimit: modelMaxContext !== undefined,
+    usage: { inputTokens, toolTokens, contextLength, outputReserve: state.settings.maxTokens,
+      safetyReserve: Math.ceil(contextLength * .2), beforeTokens: inputTokens, compactions: 0 } };
+});
 ipcMain.handle('task:continuation', (event, id) => {
   sender(event);
   const task = state.tasks.find(task => task.id === id);
@@ -451,9 +466,11 @@ app.whenReady().then(async()=>{
   await revealEvent('tool-a');assert.equal(await js("document.querySelector('[data-event-id=\"tool-a\"]').open"),true);
   await revealEvent('event-20');
   await new Promise(r=>setTimeout(r,80));
-  assert.equal(await js("document.querySelector('.composer-actions .composer-context').textContent"),'57%');
+  await waitFor("document.querySelector('.composer-context').getAttribute('aria-label').includes('下一轮上下文估算')");
   await js("document.querySelector('.composer-context').click()");
-  await waitFor("document.querySelector('.context-usage:popover-open')?.textContent.includes('本轮压缩 2 次')");
+  await waitFor("document.querySelector('.context-usage:popover-open')?.textContent.includes('其中文件引用')");
+  assert.match(await js("document.querySelector('.context-usage').textContent"),/其中历史消息900/);
+  assert.match(await js("document.querySelector('.context-usage').textContent"),/其中文件引用90/);
   assert.match(await js("document.querySelector('.context-usage').textContent"),/预算占用 57% · 剩余 43%/);
   assert.equal(await js("document.querySelector('.context-usage progress').max"),16384);
   assert.ok(await js(`(()=>{const panel=document.querySelector('.context-usage'),r=panel.getBoundingClientRect(),
@@ -546,16 +563,18 @@ app.whenReady().then(async()=>{
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(await js("!!document.querySelector('.rollback-modal')"), false);
   assert.equal(await js("!!document.querySelector('.context-usage:popover-open')"),false);
-  assert.equal(await js("document.querySelector('.composer-context').textContent"),'');
+  await waitFor("document.querySelector('.composer-context').getAttribute('aria-label').includes('下一轮上下文估算')");
   await js("document.querySelector('.composer-context').click()");
-  await waitFor("document.querySelector('.context-usage:popover-open')?.textContent.includes('下一轮上下文上限约 16,384 Token')");
-  assert.match(await js("document.querySelector('.context-usage').textContent"),/草稿文字约/);
+  await waitFor("document.querySelector('.context-usage:popover-open')?.textContent.includes('下一轮上下文估算')");
+  assert.match(await js("document.querySelector('.context-usage').textContent"),/其中草稿文字/);
+  assert.equal(await js("document.querySelector('.context-usage progress').max"),16384);
   await js("document.querySelector('.composer-context').click()");
   await js("document.querySelectorAll('.project-item')[0].click()");await waitFor("window.smokePrompt==='修改后的草稿 A'");await waitFor("document.querySelector('[aria-label=切换思考]')?.getAttribute('aria-pressed')==='false'");
   assert.match(await js("document.querySelector('.reference-chips').textContent"),/a.txt/);
   await waitFor("document.querySelector('[data-event-id=\"event-20\"]') && Math.abs(document.querySelector('[data-event-id=\"event-20\"]').getBoundingClientRect().top-document.querySelector('.conversation').getBoundingClientRect().top)<3");
   await js("document.querySelector('.continuation-action').click()");
   await waitFor("Array.from(document.querySelectorAll('.continuation-modal button')).some(button=>button.classList.contains('primary') && !button.disabled)");
+  await waitFor("document.querySelector('.continuation-modal').textContent.includes('续接占用约')");
   assert.match(await js("document.querySelector('.continuation-modal').textContent"), /文件引用/);
   await js("document.querySelector('.continuation-modal .primary').click()");
   await waitFor("document.querySelector('.continuation-modal [role=alert]')?.textContent.includes('模拟续接引用版本已变化')");
@@ -605,6 +624,13 @@ app.whenReady().then(async()=>{
   await js("document.querySelector('[aria-label=切换思考]').click()");
   assert.match(await js("document.querySelector('.composer .shortcut').textContent"),/⌘ ↵ 换行/);
   const beforeKeyboardSubmit=submittedInputs.length;
+  await waitFor("document.querySelector('.composer-context').getAttribute('aria-label').includes('下一轮上下文估算')");
+  const beforeEstimateTyping = estimateRequests.length;
+  await input('中'.repeat(4600));
+  await waitFor("document.querySelector('.composer-area .context-budget-note')?.textContent.includes('接近上下文上限')");
+  await input('中'.repeat(8500));
+  await waitFor("document.querySelector('.composer-area .context-budget-note')?.textContent.includes('已超出预算')");
+  assert.equal(estimateRequests.length, beforeEstimateTyping, 'editing the draft reuses the existing history and attachment estimate');
   await input('保留现有需求');
   await js("Array.from(document.querySelectorAll('.suggestions button')).find(button=>button.textContent==='检查一段实现').click()");
   assert.match(await js("window.smokePrompt"), /^保留现有需求\n\n检查项目/);

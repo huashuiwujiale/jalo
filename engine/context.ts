@@ -101,7 +101,8 @@ function summarize(units: Message[][]): Message {
 }
 
 export function contextUsage(messages: Message[], tools: ToolDefinition[], contextLength: number, maxTokens: number): ContextUsage {
-  const toolTokens = estimate(tools), inputTokens = messageTokens(messages) + toolTokens;
+  const toolTokens = tools.length ? estimate(tools) : 0;
+  const inputTokens = messageTokens(messages) + toolTokens;
   return {inputTokens,toolTokens,outputReserve:maxTokens,safetyReserve:Math.ceil(contextLength * 0.2),contextLength,beforeTokens:inputTokens,compactions:0};
 }
 export function compactContext(messages: Message[], tools: ToolDefinition[], contextLength: number, maxTokens: number): { messages: Message[]; compacted: boolean; usage: ContextUsage } {

@@ -137,6 +137,15 @@ export class Store {
     const events = this.readEvents(id, 0, historyLength);
     return { ...data, events, ...(runIds ? { runs: runIds.map(runId => this.run(id, runId)) } : {}) };
   }
+  taskForEstimate(id: string, requestedRuns: string[]) {
+    const row = this.get<Task | StoredTask>('tasks', id);
+    if (!row) throw new Error('任务不存在');
+    const { projectId, archivedAt, status, messages, contextStart } = row;
+    const runs = 'historyLength' in row
+      ? requestedRuns.filter(runId => row.runIds?.includes(runId)).map(runId => this.run(id, runId))
+      : row.runs?.filter(run => requestedRuns.includes(run.id));
+    return { projectId, archivedAt, status, messages, contextStart, runs };
+  }
   tasks(): Task[] { return this.stmt('SELECT id FROM tasks').all().map(({ id }) => this.task(String(id))).sort((a, b) => b.createdAt - a.createdAt); }
   summaries(): TaskSummary[] { return this.all<TaskSummary>('task_catalog').sort((a, b) => b.createdAt - a.createdAt); }
   taskCount() { return Number(this.stmt('SELECT count(*) AS count FROM task_catalog').get()!.count); }

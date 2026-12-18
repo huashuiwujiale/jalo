@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('localCode', Object.freeze({
   gitStatus: projectId => ipcRenderer.invoke('git:status', projectId),
   gitPatch: input => ipcRenderer.invoke('git:patch', input),
   continuationPreview: taskId => ipcRenderer.invoke('task:continuation', taskId),
+  estimateContext: request => ipcRenderer.invoke('task:estimate-context', request),
   resumeTask: input => ipcRenderer.invoke('task:resume', input),
   commandInput: input => ipcRenderer.invoke('command:input', input),
   commandStop: input => ipcRenderer.invoke('command:stop', input),

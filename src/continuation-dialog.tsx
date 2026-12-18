@@ -1,15 +1,21 @@
 import React, { useEffect, useState } from 'react';
-import type { Api, FileReference, ThinkingMode } from '../shared/types';
+import type { Api, FileReference, Settings, ThinkingMode } from '../shared/types';
+import { contextReserved } from '../shared/context';
 import type { ContinuationPreview } from '../shared/continuation';
 import { stopLabels } from '../shared/continuation';
 import { maxPromptLength } from '../shared/validation';
+import { ContextBudgetNotice, useContextEstimate } from './context-usage';
 
-export function ContinuationDialog({ api, taskId, extraGoal, model, thinking, references, close, resumed }: {
-  api: Api; taskId: string; extraGoal: string; model: string; thinking?: ThinkingMode; references: FileReference[];
+export function ContinuationDialog({ api, projectId, taskId, extraGoal, model, modelMaxContext, settings, thinking, references, close, resumed }: {
+  api: Api; projectId: string; taskId: string; extraGoal: string; model: string; modelMaxContext?: number;
+  settings: Pick<Settings, 'contextLength' | 'maxTokens'>; thinking?: ThinkingMode; references: FileReference[];
   close: () => void; resumed: () => void;
 }) {
   const [preview, setPreview] = useState<ContinuationPreview>(), [goal, setGoal] = useState<string>(), [error, setError] = useState(''), [loading, setLoading] = useState(false), [sending, setSending] = useState(false), [attempt, retry] = useState(0);
   const goalLength = goal?.trim().length ?? 0;
+  const forecast = useContextEstimate(api, preview && model ? {
+    projectId, taskId, mode: preview.checkpoint.mode, model, references, continuation: { runId: preview.runId, version: preview.version },
+  } : undefined, goal ?? '', modelMaxContext, settings);
   useEffect(() => {
     let active = true; setLoading(true); setError(''); setPreview(undefined);
     api.continuationPreview(taskId).then(value => { if (active) { setPreview(value); setGoal(old => old ?? [value.goal, extraGoal.trim() && `补充要求：${extraGoal}`].filter(Boolean).join('\n\n')); } }, e => { if (active) setError(e.message); }).finally(() => { if (active) setLoading(false); });
@@ -32,7 +38,10 @@ export function ContinuationDialog({ api, taskId, extraGoal, model, thinking, re
       <details open><summary>已核验记录与当前文件</summary>{preview.files.length ? <ul>{preview.files.map((f, i) => <li key={f.path}>{f.path} · 历史状态 {preview.checkpoint.files[i].state} · {f.state === 'unavailable' ? '当前无法读取' : f.state === 'missing' ? '当前不存在' : f.matchesCheckpoint ? '版本与记录一致' : '版本已变化，需重新读取'}</li>)}</ul> : <p>没有已记录的目标文件，继续时仍需先读取项目。</p>}</details>
       <details><summary>命令、失败和待办线索</summary><pre>{JSON.stringify({ commands: preview.checkpoint.commands, issues: preview.checkpoint.issues, unverifiedNotes: preview.checkpoint.notes }, null, 2)}</pre></details>
       {Object.values(preview.checkpoint.omitted).some(n => n > 0) && <p>摘要仅包含近期记录，省略数量：文件 {preview.checkpoint.omitted.files}、命令 {preview.checkpoint.omitted.commands}、失败/拒绝 {preview.checkpoint.omitted.issues}、待办线索 {preview.checkpoint.omitted.notes}。完整记录仍在历史中，请据此收窄续接目标。</p>}
-      <p>按原目标估算占用 {preview.estimatedTokens.toLocaleString()} / 配置容量 {preview.contextLength.toLocaleString()} tokens（含工具和预留；实际容量以加载模型为准）。发送时会重新检查编辑后的目标。</p>
+      {forecast.usage && <p>续接占用约 {contextReserved(forecast.usage).toLocaleString()} / {forecast.usage.contextLength.toLocaleString()} Token，含续接摘要、文件引用、工具和预留。</p>}
+      <ContextBudgetNotice usage={forecast.usage} subject="续接轮次"/>
+      {forecast.loading && <p role="status">正在估算续接上下文…</p>}
+      {forecast.error && <p role="status">无法估算续接上下文。{forecast.error.replace(/^Error invoking remote method '[^']+': Error: /, '')}</p>}
       {!!preview.pendingFollowups && <p>另有 {preview.pendingFollowups} 条追加要求，仍保留在原队列。</p>}
       <small>先重新核对文件，不重放历史工具和命令，不沿用旧的命令批准。</small>
     </>}

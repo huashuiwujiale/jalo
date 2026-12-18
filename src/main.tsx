@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { createRoot } from 'react-dom/client';
 import { ArrowUp, ArrowRight, ChevronDown, ChevronRight, Code2, CornerDownRight, Cpu, FileCode2, Folder, FolderPlus, GitBranch, LoaderCircle, MessageSquare, Palette, PanelLeft, Plus, Search, Settings2, ShieldCheck, Square, Terminal, Trash2, X } from 'lucide-react';
 import { FilePicker, RunPanel, RunResult, modeLabels } from './reliability';
-import type { Mode, FileReference, Api, Snapshot, TaskSummary, Project, GitReview } from '../shared/types';
+import type { Mode, FileReference, Api, Snapshot, TaskSummary, Project, GitReview, SubmitInput } from '../shared/types';
 import { busyStatuses, defaults } from '../shared/types';
 import { modelServiceKey, modelServiceName } from '../shared/model-service';
 import './style.css';
@@ -16,7 +16,7 @@ import { StreamingReply } from './streaming-reply';
 import { useTaskDetail } from './task-detail';
 import { applyUpdate } from '../shared/app-state';
 import { TaskProgress, RecoveryPanel } from './task-progress';
-import { ContextMeter } from './context-usage';
+import { ContextBudgetNotice, ContextMeter, useContextEstimate } from './context-usage';
 import { MentionInput } from './mention-input';
 import { referenceName } from './mentions';
 import { TaskHistory, RemoveProjectDialog } from './task-history';
@@ -35,6 +35,7 @@ import { ModelSelector, type ModelValidation } from './model-selector';
 declare global { interface Window { localCode: Api } }
 const statusText: Record<TaskSummary['status'], string> = { queued: '排队中', running: '执行中', waiting: '等待确认', completed: '本轮结束', failed: '执行失败', cancelled: '已停止', interrupted: '已中断' };
 const api = window.localCode;
+const planExecutionPrompt = '按关联计划执行，先重新读取文件，再完成修改和核验。';
 
 function App() {
   const [state, setState] = useState<Snapshot>({ sequence: -1, projects: [], tasks: [], settings: defaults });
@@ -129,9 +130,6 @@ function App() {
   const effectiveModel = model || state.settings.model;
   const validatedModel = modelValidation?.service === modelService && modelValidation.model === effectiveModel ? modelValidation : undefined;
   const modelError = validatedModel?.error || '';
-  const nextContextLimit = effectiveModel && !modelError
-    ? Math.min(state.settings.contextLength, validatedModel?.maxContext ?? state.settings.contextLength)
-    : undefined;
   const contextRun = selected?.currentRunId
     ? task?.runs?.find(item => item.id === selected.currentRunId)
     : !isBusy ? task?.runs?.at(-1) : undefined;
@@ -152,6 +150,22 @@ function App() {
   };
   const invalidReferences = references.some(r => r.projectId !== projectId);
   const projectBusy = state.tasks.some(t => t.projectId === projectId && busyStatuses.includes(t.status));
+  function submissionOptions(planRunId?: string): Omit<SubmitInput, 'prompt' | 'thinking'> {
+    return {
+      projectId, model: effectiveModel, mode: planRunId ? 'execute' : mode,
+      references: planRunId ? [] : references,
+      ...(planRunId ? { planRunId } : mode === 'review' ? reviewTarget ? { gitReview: reviewTarget } : run ? { reviewRunId: run.id } : {} : {}),
+      ...(taskId ? { taskId } : {}),
+    };
+  }
+  const canEstimate = sessionReady && !!effectiveModel && !modelError && !sending && !isBusy && !composerLocked;
+  const composerForecast = useContextEstimate(api,
+    canEstimate && !invalidReferences && !referencePending && (mode !== 'review' || !!reviewTarget || !!run)
+      ? submissionOptions() : undefined,
+    outgoingPrompt, validatedModel?.maxContext, state.settings, selected?.revision);
+  const planForecast = useContextEstimate(api,
+    canEstimate && !!run?.hasPlan && run.mode === 'plan' && run.status === 'completed' ? submissionOptions(run.id) : undefined,
+    planExecutionPrompt, validatedModel?.maxContext, state.settings, selected?.revision);
   function captureCurrent() {
     const scroll = capturePosition(conversation.current, followLatest.current, [...expanded.current], expandedGroups.current);
     expanded.current = new Set(scroll.expanded); return scroll;
@@ -266,7 +280,7 @@ function App() {
     setSending(true); setError('');
     const submitted = { ...currentView.current };
     try {
-      const id = await api.submit({ projectId, model: effectiveModel, thinking: requestThinking, prompt: planRunId ? '按关联计划执行，先重新读取文件，再完成修改和核验。' : outgoingPrompt, mode: planRunId ? 'execute' : mode, references: planRunId ? [] : references, ...(planRunId ? { planRunId } : {}), ...(mode === 'review' && !planRunId ? reviewTarget ? { gitReview: reviewTarget } : run ? { reviewRunId: run.id } : {} : {}), ...(taskId ? { taskId } : {}) });
+      const id = await api.submit({ ...submissionOptions(planRunId), thinking: requestThinking, prompt: planRunId ? planExecutionPrompt : outgoingPrompt });
       const next: SessionView = { ...submitted, taskId:id, runId:'', mode:planRunId ? 'execute' : mode, prompt:planRunId ? submitted.prompt : '', references:planRunId ? submitted.references : [], gitReview:undefined, scroll:emptyView(projectId).scroll };
       if(!submitted.taskId)persistView({...next,taskId:'',model:'',thinking:'auto'});
       saver.current!.flush(); openView(next,false);
@@ -375,7 +389,7 @@ function App() {
           {!history.hasLater && task.currentRunId && <StreamingReply key={`${task.id}:${task.currentRunId}`} api={api} taskId={task.id} runId={task.currentRunId} initial={task.stream} onContent={handleStreamContent}/>}
           {project ? <RecoveryPanel task={task} disabled={sending || composerLocked || isBusy} resume={() => setContinuationOpen(true)} inspect={() => { showPanel('changes'); setRunId(task.currentRunId || ''); }} settings={() => setSettingsOpen('models')}/> : task.error && <div className="task-error" role="alert">{task.error}</div>}
           {task.legacy && <p className="inspector-note">历史数据，缺少轮次核验。</p>}
-          {run && !busyStatuses.includes(run.status) && <><RunResult run={run}/><PlanActions key={run.id} run={run} load={() => api.planText(task.id, run.id)} disabled={sending || projectBusy || detail.loading || !!task.archivedAt} execute={() => void submit(run.id)}/></>}
+          {run && !busyStatuses.includes(run.status) && <><RunResult run={run}/><PlanActions key={run.id} run={run} load={() => api.planText(task.id, run.id)} disabled={sending || projectBusy || detail.loading || !!task.archivedAt} execute={() => void submit(run.id)}/><ContextBudgetNotice usage={planForecast.usage} subject="按计划执行"/></>}
 
           </div>}
       </div>
@@ -415,9 +429,10 @@ function App() {
           <option value="">无项目</option>
           {state.projects.map(p => <option key={p.id} value={p.id}>{state.projects.filter(other => other.name === p.name).length > 1 ? `${p.name} — ${p.path}` : p.name}</option>)}
         </select><ChevronDown size={12}/></label><div className="composer-actions">
-          <ContextMeter key={`context:${viewKey(projectId, taskId)}`} usage={contextRun?.contextUsage} running={isBusy} nextLimit={nextContextLimit} draft={outgoingPrompt}/>
+          <ContextMeter key={`context:${viewKey(projectId, taskId)}`} usage={contextRun?.contextUsage} running={isBusy} forecast={composerForecast}/>
           <ModelSelector key={`${projectId}:${taskId}`} api={api} value={model} defaultModel={state.settings.model} service={modelService} requireTools={!!project} disabled={sending || composerLocked || isBusy || !!evaluating} onChange={setModel} onValidation={setModelValidation} settings={() => setSettingsOpen('models')}/>{thinkingCapability && <button type="button" className="composer-thinking" aria-label="切换思考" aria-pressed={thinkingOn} disabled={sending || composerLocked || isBusy || !!evaluating} title="切换本聊天的思考模式；下次发送生效，运行中的任务保持不变" onClick={() => setThinking(thinkingOn ? 'off' : 'on')}>思考{thinkingOn ? '开' : '关'}</button>}{isBusy ? <><button className="send" aria-label="追加到队列" title="追加到队列" disabled={sending || composerLocked || !promptLength || promptTooLong} onClick={() => void submit()}>{sending ? <LoaderCircle size={16} className="spin"/> : <ArrowUp size={16}/>}</button><button className="send stop" aria-label="停止任务" onClick={() => api.stop(selected!.id).catch(fail)}><Square size={14}/></button></> : <><span className="shortcut" title="回车发送，⌘＋回车换行">⌘ ↵ 换行</span><button className="send" aria-label="发送任务" disabled={!promptLength || promptTooLong || sending || referencePending || invalidReferences || composerLocked} onClick={() => submit()}>{sending ? <LoaderCircle size={18} className="spin"/> : <ArrowUp size={19}/>}</button></>}</div></div></div>
         {promptTooLong && <p className="composer-limit" role="status">本次发送的文字有 {promptLength.toLocaleString()} 字符，上限为 {maxPromptLength.toLocaleString()}。请缩短内容后发送。</p>}
+        <ContextBudgetNotice usage={composerForecast.usage}/>
         <div className="composer-caption"><ShieldCheck size={12}/>推理由你配置的 {modelServiceName(state.settings)} 提供<span>Jalo / 开发版</span></div>
       </div>
     </main>
@@ -427,7 +442,7 @@ function App() {
     </aside>}
     {error && <div className="toast" role="alert"><span>{error}</span><button aria-label="关闭提示" onClick={() => setError('')}><X size={16}/></button></div>}
     {picker && project && <FilePicker key={project.id} project={project} initialPath={picker.path} initialLine={picker.line} initialReference={references.find(r=>r.projectId===project.id && r.path===picker.path)} close={() => setPicker(undefined)} choose={ref => { setReferences(old => [...old.filter(r => !(r.projectId === ref.projectId && r.path === ref.path)), ref].slice(0, 8)); setPicker(undefined); }}/>}
-    {continuationOpen && task && <ContinuationDialog key={task.id} api={api} taskId={task.id} extraGoal={prompt} model={effectiveModel} thinking={requestThinking} references={references} close={() => setContinuationOpen(false)} resumed={() => { setContinuationOpen(false); setPrompt(''); setReferences([]); setGitReview(undefined); setRunId(''); setMode(task.mode || 'execute'); }}/>}
+    {continuationOpen && task && <ContinuationDialog key={task.id} api={api} projectId={projectId} taskId={task.id} extraGoal={prompt} model={effectiveModel} modelMaxContext={validatedModel?.maxContext} settings={state.settings} thinking={requestThinking} references={references} close={() => setContinuationOpen(false)} resumed={() => { setContinuationOpen(false); setPrompt(''); setReferences([]); setGitReview(undefined); setRunId(''); setMode(task.mode || 'execute'); }}/>}
     {searchScope && <QuickPalette key={searchScope} api={api} state={state} initial={searchScope} projectId={projectId}
       canPickFile={canPickFile} actions={quickActions()} chooseTask={chooseTask} chooseProject={chooseProject}
       preview={path => setPicker({ path })} close={() => setSearchScope(undefined)}/>}

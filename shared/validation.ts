@@ -18,5 +18,12 @@ export const thinkingSchema = z.enum(['auto', 'on', 'off']);
 export const taskProjectSchema = z.union([z.string().uuid(), z.literal('')]);
 export const maxPromptLength = 16000;
 export const taskPromptSchema = z.string().trim().min(1).max(maxPromptLength);
-export const submitSchema = z.object({ thinking: thinkingSchema.optional(), projectId: taskProjectSchema, prompt: taskPromptSchema, taskId: z.string().uuid().optional(), model: z.string().min(1).max(300).optional(), mode: z.enum(['execute', 'plan', 'review']).default('execute'), references: z.array(referenceSchema).max(8).default([]), planRunId: z.string().uuid().optional(), reviewRunId: z.string().uuid().optional(), gitReview: gitReviewSchema.optional(), continuation: z.object({ runId: z.string().uuid(), version: z.string().regex(/^[a-f0-9]{64}$/) }).strict().optional() }).strict()
-  .refine(input => !!input.projectId || (input.mode === 'execute' && !input.references.length && !input.planRunId && !input.reviewRunId && !input.gitReview && !input.continuation), '请选择项目后再使用文件引用、计划、审查或项目续接');
+const submissionFields = z.object({ thinking: thinkingSchema.optional(), projectId: taskProjectSchema, prompt: taskPromptSchema, taskId: z.string().uuid().optional(), model: z.string().min(1).max(300).optional(), mode: z.enum(['execute', 'plan', 'review']).default('execute'), references: z.array(referenceSchema).max(8).default([]), planRunId: z.string().uuid().optional(), reviewRunId: z.string().uuid().optional(), gitReview: gitReviewSchema.optional(), continuation: z.object({ runId: z.string().uuid(), version: z.string().regex(/^[a-f0-9]{64}$/) }).strict().optional() }).strict();
+const hasValidProject = (input: Omit<z.infer<typeof submissionFields>, 'prompt'>) => !!input.projectId ||
+  (input.mode === 'execute' && !input.references.length && !input.planRunId && !input.reviewRunId && !input.gitReview && !input.continuation);
+const projectRequired = '请选择项目后再使用文件引用、计划、审查或项目续接';
+export const submitSchema = submissionFields.refine(hasValidProject, projectRequired);
+export const estimateContextSchema = z.object({
+  input: submissionFields.omit({ prompt: true }).refine(hasValidProject, projectRequired),
+  modelMaxContext: z.number().int().positive().safe().optional(),
+}).strict();

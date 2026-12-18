@@ -11,6 +11,9 @@ import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import { defaults } from '../shared/types';
 import { version, checkSyntax } from '../engine/syntax';
+import { contextUsage } from '../engine/context';
+import { runnerPrompt } from '../engine/runner';
+import { toolsForMode } from '../engine/tools';
 import { emptyView, viewKey } from '../shared/session';
 import { Store, taskSaveDelay } from '../electron/store';
 import { streamDelay } from '../electron/ipc-updates';
@@ -82,6 +85,20 @@ test('main IPC creates linked runs, persists checkpoints before acknowledgement,
     await assert.rejects(invoke('files:list',{projectId:project.id,path:'../'}));
     await assert.rejects(invoke('files:list',{projectId:project.id,path:'.',unexpected:true}));
     const ref={projectId:project.id,path:'a.txt',startLine:1,endLine:1,version:page.version};
+    const countBeforeEstimate = workers.length;
+    const nextInput = { projectId: project.id, mode: 'plan', model: 'mock' };
+    const baseline = await invoke('task:estimate-context', { input: nextInput, modelMaxContext: 8192 });
+    const withReference = await invoke('task:estimate-context', { input: { ...nextInput, references: [ref] }, modelMaxContext: 8192 });
+    const noProject = await invoke('task:estimate-context', { input: { projectId: '' } });
+    assert.equal(withReference.usage.contextLength, 8192);
+    assert.equal(withReference.usage.outputReserve, defaults.maxTokens);
+    assert.equal(withReference.usage.safetyReserve, 1639);
+    assert.ok(withReference.usage.toolTokens > 0);
+    assert.equal(noProject.usage.toolTokens, 0);
+    assert.equal(withReference.historyTokens, 0);
+    assert.ok(withReference.referenceTokens > 0 && withReference.usage.inputTokens > baseline.usage.inputTokens);
+    await assert.rejects(invoke('task:estimate-context', { input: { ...nextInput, references: [{ ...ref, version: '0'.repeat(64) }] } }), /文件已被外部修改/);
+    assert.equal(workers.length, countBeforeEstimate, 'estimates do not launch tasks or models');
     await assert.rejects(invoke('task:submit',{projectId:project.id,prompt:'x',references:[{...ref,projectId:randomUUID()}]}),/其他项目/);
     const taskId=await invoke('task:submit',{projectId:project.id,prompt:'先计划',mode:'plan',references:[ref]});
     assert.deepEqual((await invoke('tasks:page', { visibleProjectsOnly: true, archived: false, query: '先计划' })).tasks.map((task: any) => task.id), [taskId]);
@@ -146,6 +163,11 @@ test('main IPC creates linked runs, persists checkpoints before acknowledgement,
     await assert.rejects(invoke('command:output',{taskId,runId:run.id,commandId,offset:-1}));
     await assert.rejects(handlers.get('command:output')!({sender:{},senderFrame:{}},{taskId,runId:run.id,commandId}),/无效的调用来源/);
     assert.ok(!('content' in firstInput.run.references[0]));
+    const workerEstimate = contextUsage([{ role: 'system', content: runnerPrompt('plan') + '\n\n' }, ...firstInput.messages],
+      toolsForMode('plan'), 8192, defaults.maxTokens);
+    const draftTokens = Math.ceil(Buffer.byteLength('先计划', 'utf8') / 2);
+    assert.ok(Math.abs(withReference.usage.inputTokens + draftTokens - workerEstimate.inputTokens) <= 1,
+      'the baseline plus draft must agree with the first model request within rounding');
     const planMessages=[{role:'system' as const,content:'plan rules'},...firstInput.messages];
     const planSender=new MessagePatchSender(firstInput.messages), setupPatch=planSender.update(planMessages)!;
     worker.emit('message',{...setupPatch,runId:'other-run'});
@@ -195,6 +217,15 @@ test('main IPC creates linked runs, persists checkpoints before acknowledgement,
     const readsBeforeHistory = bodyReads, detailsBeforeHistory = detailReads;
     const historyTask=(await snapshot()).tasks[0];assert.equal(historyTask.events.length,100);assert.ok(historyTask.eventCount>600);assert.equal(historyTask.runs[0].hasPlan,true);assert.ok(!('planText' in historyTask.runs[0]));assert.equal(await invoke('runs:plan',{taskId,runId:run.id}),savedPlan);
     assert.ok(detailReads > detailsBeforeHistory, 'completed tasks must be released and details read from the catalog');
+    const beforeHistoryEstimate = bodyReads;
+    const nextWithHistory = await invoke('task:estimate-context', { input: { ...nextInput, taskId } });
+    assert.ok(nextWithHistory.historyTokens > 0 && nextWithHistory.usage.inputTokens > baseline.usage.inputTokens);
+    assert.ok(nextWithHistory.usage.toolTokens > baseline.usage.toolTokens, 'previous attachment markers expose the historical attachment tool');
+    assert.equal(bodyReads, beforeHistoryEstimate, 'ordinary estimates read the model context without loading the full task history');
+    const planEstimate = await invoke('task:estimate-context', { input: { projectId: project.id, taskId, mode: 'execute', planRunId: run.id } });
+    assert.equal(planEstimate.historyTokens, 0);
+    assert.ok(planEstimate.usage.inputTokens > 10000, 'linked plan text is included in the estimate');
+    await assert.rejects(invoke('task:estimate-context', { input: { projectId: '', taskId } }), /不属于当前项目/);
     await assert.rejects(invoke('task:events',{taskId:randomUUID()}),/任务不存在/);
     await assert.rejects(invoke('task:events',{taskId,before:'wrong-cursor'}),/游标不存在/);
     for(const direction of ['after','around'])await assert.rejects(invoke('task:events',{taskId,[direction]:'wrong-cursor'}),/游标不存在/);
@@ -535,6 +566,10 @@ test('main IPC creates linked runs, persists checkpoints before acknowledgement,
     await assert.rejects(invoke('task:continuation',resumeId),/停止或完成/);
     resumeWorker.emit('message',{type:'done',runId:resumeRun,status:'failed',stopReason:'steps',error:'达到执行步骤上限'});
     const prepared=await invoke('task:continuation',resumeId);assert.equal(prepared.checkpoint.reason,'steps');assert.match(prepared.goal,/保留文件/);
+    const resumeEstimate = await invoke('task:estimate-context', { input: { ...nextInput, taskId: resumeId,
+      continuation: { runId: resumeRun, version: prepared.version } } });
+    assert.equal(resumeEstimate.historyTokens, 0);
+    assert.ok(resumeEstimate.usage.inputTokens > baseline.usage.inputTokens, 'a continuation includes the handoff instead of replaying archived messages');
     await assert.rejects(invoke('task:resume',{taskId:resumeId,runId:resumeRun,version:'a'.repeat(64),goal:prepared.goal}),/摘要或文件已变化/);
     await assert.rejects(invoke('task:submit',{taskId:resumeId,projectId:project.id,prompt:prepared.goal,mode:'execute',continuation:{runId:resumeRun,version:prepared.version}}),/续接目标已变化/);
     const historyBefore=(await invoke('task:detail',resumeId)).eventCount;

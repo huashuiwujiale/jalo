@@ -11,6 +11,15 @@ export interface ContextUsage {
   inputTokens: number; toolTokens: number; outputReserve: number; safetyReserve: number;
   contextLength: number; beforeTokens: number; compactions: number;
 }
+export interface DraftContextEstimate {
+  usage: ContextUsage;
+  historyTokens: number;
+  referenceTokens: number;
+  includesModelLimit: boolean;
+}
+
+export const contextReserved = (usage: ContextUsage) => usage.inputTokens + usage.outputReserve + usage.safetyReserve;
+export const nearContextLimit = (usage: ContextUsage) => contextReserved(usage) >= usage.contextLength * 0.8;
 // Internal memory must never become an extra field in a model request.
 export const modelMessages = (messages: Message[]): Message[] => messages.map(({ role, content, tool_calls, tool_call_id, contextMemory, attachment }) => {
   if (contextMemory) {

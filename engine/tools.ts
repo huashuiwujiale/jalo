@@ -50,7 +50,10 @@ export const definitions: ToolDefinition[] = Object.entries(specs).map(([name, s
 }));
 const mutations = new Set(['write_file', 'edit_file', 'replace_lines', 'edit_vue_element', 'run_command']);
 export const toolsForMode = (mode: Mode = 'execute', hasAttachments = false) => definitions.filter(t =>
-  (mode === 'execute' || !mutations.has(t.function.name)) && (hasAttachments || t.function.name !== 'read_task_attachment'));
+  (mode === 'execute' || !mutations.has(t.function.name)) && (hasAttachments || t.function.name !== 'read_task_attachment'))
+  .map(tool => mode === 'review' && tool.function.name === 'show_changes'
+    ? { ...tool, function: { ...tool.function, description: '查看当前审查目标捕获的实际差异，范围以提供的轮次或 Git 文件为准，不代表整个工作区的最新状态。' } }
+    : tool);
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 const isMissing = (e: any) => e?.code === 'ENOENT';
 export class EditMatchError extends Error {
@@ -70,7 +73,7 @@ export class ToolRegistry {
   private root = '';
   private blocked = new Set<string>();
   mode() { return this.options.mode || 'execute'; }
-  toolDefinitions() { return toolsForMode(this.mode(), !!this.options.readAttachment).map(tool => this.mode() === 'review' && tool.function.name === 'show_changes' ? { ...tool, function: { ...tool.function, description: '查看当前审查目标捕获的实际差异，范围以提供的轮次或 Git 文件为准，不代表整个工作区的最新状态。' } } : tool); }
+  toolDefinitions() { return toolsForMode(this.mode(), !!this.options.readAttachment); }
   private seen = new Map<string, string>();
   private vueTargets = new Map<string, { version: string; selector: string; start: number; end: number }>();
   private readRanges = new Map<string, { start: number; end: number }>();
