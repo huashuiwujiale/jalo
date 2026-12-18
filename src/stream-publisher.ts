@@ -1,6 +1,6 @@
 import type { StreamState } from '../shared/types';
 
-/** Keep every token in the accumulator; limit expensive Markdown renders. */
+/** Keep every token in the accumulator and coalesce live updates. */
 export class StreamPublisher {
   private pending?: StreamState;
   private timer?: ReturnType<typeof setTimeout>;
@@ -8,7 +8,7 @@ export class StreamPublisher {
   update(state: StreamState) {
     this.pending = state;
     if (state.ended || !state.text) { this.flush(); return; }
-    // Longer replies cost more to parse. A bounded window never waits for silence.
+    // Longer replies cost more to lay out. A bounded window never waits for silence.
     this.timer ??= setTimeout(() => this.flush(), state.text.length >= 20000 ? 240 : 120);
   }
   private flush() {

@@ -11,7 +11,7 @@ test('continuous tokens render periodically, retain all text and never postpone 
   for (let i = 1; i <= 30; i++) { text += String(i); publisher.update(state(text, i)); t.mock.timers.tick(40); }
   assert.equal(seen.length, 10); assert.equal(seen.at(-1)?.text, text); assert.equal(seen.at(-1)?.version, 30);
 });
-test('long Markdown limits parse frequency while reset, end and disposal cancel stale text', t => {
+test('long streams limit update frequency while reset, end and disposal cancel stale text', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const seen: StreamState[] = [], publisher = new StreamPublisher(value => seen.push(value));
   publisher.update(state('x'.repeat(20000))); t.mock.timers.tick(120); assert.equal(seen.length, 0);
