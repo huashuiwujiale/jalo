@@ -10,24 +10,56 @@ export function FilePicker({ project, initialPath, initialLine, initialReference
   const [page, setPage] = useState<FilePage>(), [error, setError] = useState(''), [loading, setLoading] = useState(false);
   const [whole,setWhole]=useState<FileReference>(), [scope,setScope]=useState<'file'|'lines'>(initialReference ? initialReference.scope || 'lines' : 'file');
   const [start, setStart] = useState(1), [end, setEnd] = useState(1);
+  const [previousPages, setPreviousPages] = useState<number[]>([]);
   const request = useRef(0);
-  async function preview(path: string, startLine = 1, select = true) {
-    const id = ++request.current; setLoading(true); setError('');setWhole(undefined);setPage(undefined);
-    try {
-      const ref=await api.referenceFile({projectId:project.id,path});if(id!==request.current)return;setWhole(ref);
-      if(select)setScope(initialReference?.path===path ? initialReference.scope || 'lines' : 'file');
-      const p = await api.previewFile({ projectId: project.id, path, startLine }); if (id !== request.current) return;
-      if(p.version!==ref.version){setWhole(undefined);throw new Error('预览期间文件发生变化，请重新选择');}
-      setPage(p); if (select) { setStart(initialReference?.path===path ? initialReference.startLine : p.startLine); setEnd(initialReference?.path===path ? initialReference.endLine : p.endLine); }
+  async function preview(path: string, startLine = 1, history?: number[]) {
+    const selecting = history === undefined;
+    const id = ++request.current;
+    setLoading(true);
+    setError('');
+    if (selecting) {
+      setWhole(undefined);
+      setPage(undefined);
+      setPreviousPages([]);
     }
-    catch (e: any) { if (id === request.current) { setPage(undefined); setError(e.message); } }
+    try {
+      const ref = selecting ? await api.referenceFile({ projectId: project.id, path }) : whole;
+      if (!ref || id !== request.current) return;
+      if (selecting) {
+        setWhole(ref);
+        setScope(initialReference?.path === path ? initialReference.scope || 'lines' : 'file');
+      }
+      const p = await api.previewFile({ projectId: project.id, path, startLine });
+      if (id !== request.current) return;
+      if (p.version !== ref.version) {
+        setWhole(undefined);
+        setPage(undefined);
+        throw new Error('预览期间文件发生变化，请重新选择');
+      }
+      setPage(p);
+      setPreviousPages(history ?? []);
+      if (selecting) {
+        setStart(initialReference?.path === path ? initialReference.startLine : p.startLine);
+        setEnd(initialReference?.path === path ? initialReference.endLine : p.endLine);
+      }
+    }
+    catch (e: any) { if (id === request.current) setError(e.message); }
     finally { if (id === request.current) setLoading(false); }
+  }
+  function previousPage() {
+    if (!page || loading || page.startLine === 1) return;
+    const previousStart = previousPages.at(-1) ?? Math.max(1, page.startLine - 100);
+    void preview(page.path, previousStart, previousPages.slice(0, -1));
+  }
+  function nextPage() {
+    if (!page || loading || !page.hasMore) return;
+    void preview(page.path, page.endLine + 1, [...previousPages, page.startLine]);
   }
   useEffect(() => { if (initialPath) void preview(initialPath,initialLine ? Math.max(1, initialLine - 20) : initialReference?.scope !== 'file' ? initialReference?.startLine || 1 : 1); return () => { request.current++; }; }, []);
   return <div className="modal-backdrop"><section className="reference-modal" role="dialog" aria-modal="true" aria-label="文件引用与预览">
     <header><div><strong>引用项目文件</strong><small title={project.path}>{project.name} · {project.path}</small></div><button onClick={close}>关闭</button></header>
     <div className="reference-content"><FileTree key={project.id} project={project} selected={whole?.path} initialPath={initialPath} preview={preview}/>
-    <div className="file-preview">{page ? <><strong title={project.path}>{page.path}</strong><small>预览第 {page.startLine}–{page.endLine} 行 / 共 {page.totalLines} 行 · {scope==='file'?'引用范围：整个文件':'引用范围：所选行'}</small><pre>{page.content.split('\n').map((line, i) => <button key={page.startLine + i} className={page.startLine + i === initialLine || (scope==='lines' && page.startLine + i >= start && page.startLine + i <= end) ? 'selected' : ''} onClick={e => { setScope('lines');const n = page.startLine + i; if (e.shiftKey) { setStart(Math.min(start, n)); setEnd(Math.max(start, n)); } else { setStart(n); setEnd(n); } }}><span>{page.startLine + i}</span>{line || ' '}</button>)}</pre><div className="preview-pages"><button disabled={loading || page.startLine === 1} onClick={() => preview(page.path, Math.max(1, page.startLine - 100), false)}>上一页</button><span>{page.hasMore ? '分页仅影响预览，不限制整文件引用' : '已到文件末尾'}</span><button disabled={loading || !page.hasMore} onClick={() => preview(page.path, page.endLine + 1, false)}>下一页</button></div></> : <p>{loading ? '读取中…' : whole ? `已选择 ${whole.path}，可引用整个文件。` : '选择左侧文件查看真实内容'}</p>}</div></div>
+    <div className="file-preview">{page ? <><strong title={project.path}>{page.path}</strong><small>预览第 {page.startLine}–{page.endLine} 行 / 共 {page.totalLines} 行 · {scope==='file'?'引用范围：整个文件':'引用范围：所选行'}</small><pre>{page.content.split('\n').map((line, i) => <button key={page.startLine + i} className={page.startLine + i === initialLine || (scope==='lines' && page.startLine + i >= start && page.startLine + i <= end) ? 'selected' : ''} onClick={e => { setScope('lines');const n = page.startLine + i; if (e.shiftKey) { setStart(Math.min(start, n)); setEnd(Math.max(start, n)); } else { setStart(n); setEnd(n); } }}><span>{page.startLine + i}</span>{line || ' '}</button>)}</pre><div className="preview-pages"><button disabled={loading || page.startLine === 1} onClick={previousPage}>上一页</button><span>{page.hasMore ? '分页仅影响预览，不限制整文件引用' : '已到文件末尾'}</span><button disabled={loading || !page.hasMore} onClick={nextPage}>下一页</button></div></> : <p>{loading ? '读取中…' : whole ? `已选择 ${whole.path}，可引用整个文件。` : '选择左侧文件查看真实内容'}</p>}</div></div>
     {error && <p role="alert" className="reference-error">{error}</p>}
     <footer className="reference-selection"><label>引用范围<select aria-label="引用范围" value={scope} onChange={e=>setScope(e.target.value as 'file'|'lines')}><option value="file">整个文件</option><option value="lines">所选行</option></select></label>
       {scope==='file' ? <span>整文件作为任务目标，模型按需分段读取。{whole && `共 ${whole.endLine} 行。`}</span> : <><span>点击行号或 Shift 点击选择，最多 400 行。</span><label>起始行<input aria-label="引用起始行" type="number" min={1} value={start} onChange={e => setStart(Number(e.target.value))}/></label><label>结束行<input aria-label="引用结束行" type="number" min={start} value={end} onChange={e => setEnd(Number(e.target.value))}/></label></>}

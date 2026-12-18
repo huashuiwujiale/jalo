@@ -36,6 +36,8 @@ for(const fixture of state.projects){fixture.path=path.join(home,fixture.name);f
 const fileContent=Array.from({length:739},(_,i)=>`line ${i+1}`).join('\n');
 for(const folder of ['first','second']){const dir=path.join(state.projects[0].path,'src',folder);fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,'index.vue'),fileContent);}
 fs.writeFileSync(path.join(state.projects[0].path,'binary.dat'),Buffer.from([0,1]));
+const wideFile = path.join(state.projects[0].path, 'wide-lines.txt');
+fs.writeFileSync(wideFile, Array.from({ length: 26 }, () => 'x'.repeat(2500)).join('\n'));
 state.tasks[0].events.splice(5,0,{id:'tool-a',at:5,kind:'tool',toolCallId:'c',toolPhase:'call',text:'read_file {"path":"a.txt"}'});
 state.tasks[0].runs=[{id:randomUUID(),taskId:t,mode:'plan',input:'样例',createdAt:1,status:'completed',planText:markdownText,references:[],changes:[],checks:[],contextUsage:{inputTokens:5000,toolTokens:1000,outputReserve:1024,safetyReserve:3277,contextLength:16384,beforeTokens:14000,compactions:2}}];
 const terminalCommand = { id: randomUUID(), tty: true, background: true, status: 'running', command: 'fixture', cwd: '/', totalBytes: 12 };
@@ -230,6 +232,22 @@ app.whenReady().then(async()=>{
   await waitFor("document.querySelector('.file-preview strong')?.textContent==='src/first/index.vue'");
   await key('k',{metaKey:true});
   assert.equal(await js("!!document.querySelector('.quick-palette')"),false);
+  await js("document.querySelector('.reference-modal header button').click()");
+  await waitFor("!document.querySelector('.reference-modal')");
+  await openQuick(); await searchQuick('@wide-lines.txt');
+  await waitFor(`${quickOption}?.textContent.includes('wide-lines.txt')`);
+  await quickKey('Enter');
+  const previewRange = (start, end) => waitFor(`document.querySelector('.file-preview small')?.textContent.includes('第 ${start}–${end} 行')`);
+  const previewPage = label => js(`Array.from(document.querySelectorAll('.preview-pages button')).find(button=>button.textContent===${JSON.stringify(label)}).click()`);
+  await previewRange(1, 6);
+  await previewPage('下一页'); await previewRange(7, 12);
+  await previewPage('下一页'); await previewRange(13, 18);
+  await previewPage('上一页'); await previewRange(7, 12);
+  await previewPage('上一页'); await previewRange(1, 6);
+  fs.appendFileSync(wideFile, '文件版本已变化');
+  await previewPage('下一页');
+  await waitFor("document.querySelector('.reference-error')?.textContent.includes('文件发生变化')");
+  assert.equal(await js("document.querySelector('.reference-selection .primary').disabled"), true);
   await js("document.querySelector('.reference-modal header button').click()");
   await waitFor("!document.querySelector('.reference-modal')");
   await openQuick();await searchQuick('任务 B');
