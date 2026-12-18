@@ -224,7 +224,7 @@ app.whenReady().then(async()=>{
   await waitFor("!document.querySelector('.quick-palette') && document.querySelector('#composer-mode').value==='plan'");
   await openQuick();await searchQuick('/execute');await quickKey('Enter');
   await waitFor("document.querySelector('#composer-mode').value==='execute'");
-  await openQuick();await searchQuick('@first/index.vue');
+  await openQuick();await searchQuick('@in:src/first index ext:vue');
   await waitFor(`${quickOption}?.textContent.includes('src/first/index.vue')`);
   await quickKey('Enter');
   await waitFor("document.querySelector('.file-preview strong')?.textContent==='src/first/index.vue'");

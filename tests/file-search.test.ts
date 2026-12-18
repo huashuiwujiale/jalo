@@ -133,7 +133,7 @@ test('directory notifications invalidate cached names even when all metadata sta
 });
 
 test('watch errors and unavailable monitoring fall back to rescans, and eviction/clear release handles', async t => {
-  const x = await fixture(), index = new FileNameIndex({ maxProjects: 1 });
+  const x = await fixture(), index = new FileNameIndex({ maxIndexes: 1 });
   const watchers: (EventEmitter & { closed: boolean; close(): void })[] = [];
   try {
     t.mock.method(fsSync, 'watch', () => {
@@ -226,6 +226,63 @@ test('result cap does not prevent a later narrow query from finding other indexe
   } finally { await x.cleanup(); }
 });
 
+test('an explicit directory has its own scan budget and indexes only that subtree', async t => {
+  const x = await fixture(), index = new FileNameIndex({ maxEntries: 6, recursiveWatch: false });
+  try {
+    const scope = path.join(x.root, 'src', 'Feature');
+    const nested = path.join(scope, 'nested');
+    await fs.mkdir(nested, { recursive: true });
+    await fs.writeFile(path.join(nested, 'needle.ts'), '');
+    await fs.writeFile(path.join(nested, 'needle.js'), '');
+    await fs.writeFile(path.join(x.root, 'src', 'needle.ts'), '');
+    await Promise.all(Array.from({ length: 20 }, (_, i) => fs.writeFile(path.join(x.root, `filler-${i}.ts`), '')));
+    t.mock.method(fsSync, 'watch', () => Object.assign(new EventEmitter(), { close() {} }));
+    const open = fs.opendir, opened: string[] = [];
+    t.mock.method(fs, 'opendir', async (full: string) => { opened.push(full); return open(full); });
+
+    assert.deepEqual(await index.search(x.root, 'needle ext:ts', x.tools), { paths: [], truncated: true });
+    assert.deepEqual(await index.search(x.root, 'needle ext:ts IN:src in:src/Feature/', x.tools),
+      { paths: ['src/Feature/nested/needle.ts'], truncated: false });
+    assert.deepEqual(opened, [x.root, scope, nested]);
+    assert.deepEqual(await index.search(x.root, 'needle ext:js in:src/Feature', x.tools),
+      { paths: ['src/Feature/nested/needle.js'], truncated: false });
+    assert.deepEqual(await index.search(x.root, 'in:src in:unrelated needle', x.tools), { paths: [], truncated: false });
+    assert.deepEqual(await index.search(x.root, 'in:missing needle', x.tools), { paths: [], truncated: false });
+    assert.deepEqual(opened, [x.root, scope, nested], 'typing new keywords reuses the scoped index');
+
+    index.clear(x.root);
+    assert.deepEqual((await index.search(x.root, 'needle ext:ts in:src/Feature', x.tools)).paths, ['src/Feature/nested/needle.ts']);
+    assert.deepEqual(opened.slice(-2), [scope, nested]);
+
+    await Promise.all(Array.from({ length: 8 }, (_, i) => fs.writeFile(path.join(scope, `local-${i}.txt`), '')));
+    assert.deepEqual(await index.search(x.root, 'in:src/Feature absent', x.tools), { paths: [], truncated: true });
+  } finally { index.clear(); t.mock.restoreAll(); await x.cleanup(); }
+});
+
+test('explicit scopes respect ancestor ignore rules and cannot traverse unsafe directories', async () => {
+  const x = await fixture(), index = new FileNameIndex();
+  try {
+    await fs.mkdir(path.join(x.root, 'src', 'hidden'), { recursive: true });
+    await fs.mkdir(path.join(x.root, 'node_modules'));
+    await fs.writeFile(path.join(x.root, 'src', 'hidden', 'needle.ts'), '');
+    await fs.writeFile(path.join(x.root, 'src', 'hidden', '.gitignore'), '!needle.ts\n');
+    await fs.writeFile(path.join(x.root, 'node_modules', 'needle.ts'), '');
+    await fs.symlink(x.home, path.join(x.root, 'link'));
+    await fs.writeFile(path.join(x.home, 'needle.ts'), '');
+    const scopedSearch = () => index.search(x.root, 'needle in:src/hidden', x.tools);
+    assert.deepEqual((await scopedSearch()).paths, ['src/hidden/needle.ts']);
+
+    // New rules outside the scoped folder must also invalidate its index.
+    await fs.writeFile(path.join(x.root, '.gitignore'), 'src/hidden/\n');
+    assert.deepEqual(await scopedSearch(), { paths: [], truncated: false });
+    await fs.writeFile(path.join(x.root, '.gitignore'), '# no exclusions\n');
+    assert.deepEqual((await scopedSearch()).paths, ['src/hidden/needle.ts']);
+    assert.deepEqual(await index.search(x.root, 'needle in:node_modules', x.tools), { paths: [], truncated: false });
+    assert.deepEqual(await index.search(x.root, 'needle in:../', x.tools), { paths: [], truncated: false });
+    await assert.rejects(index.search(x.root, 'needle in:link', x.tools), /项目范围|符号链接/);
+  } finally { index.clear(); await x.cleanup(); }
+});
+
 test('index ignores dependency trees, links and special files; roots remain isolated and safe', async () => {
   const x = await fixture();
   try {
@@ -264,7 +321,7 @@ test('cache expiry, explicit invalidation and LRU eviction bound index lifetime'
     const other = path.join(x.home, 'other'); await fs.mkdir(other); const otherTools = await projectFiles(other);
     const open = fs.opendir; let opens = 0, now = 0;
     t.mock.method(fs, 'opendir', async (full: string) => { opens++; return open(full); });
-    const index = new FileNameIndex({ maxProjects: 1, maxAgeMs: 100, now: () => now });
+    const index = new FileNameIndex({ maxIndexes: 1, maxAgeMs: 100, now: () => now });
     await index.search(x.root, '', x.tools); await index.search(x.root, '', x.tools); assert.equal(opens, 1);
     now = 101; await index.search(x.root, '', x.tools); assert.equal(opens, 2);
     index.clear(x.root); await index.search(x.root, '', x.tools); assert.equal(opens, 3);
