@@ -38,7 +38,8 @@ for(const folder of ['first','second']){const dir=path.join(state.projects[0].pa
 fs.writeFileSync(path.join(state.projects[0].path,'binary.dat'),Buffer.from([0,1]));
 state.tasks[0].events.splice(5,0,{id:'tool-a',at:5,kind:'tool',toolCallId:'c',toolPhase:'call',text:'read_file {"path":"a.txt"}'});
 state.tasks[0].runs=[{id:randomUUID(),taskId:t,mode:'plan',input:'样例',createdAt:1,status:'completed',planText:markdownText,references:[],changes:[],checks:[],contextUsage:{inputTokens:5000,toolTokens:1000,outputReserve:1024,safetyReserve:3277,contextLength:16384,beforeTokens:14000,compactions:2}}];
-state.tasks[0].runs[0].commands=[{id:randomUUID(),tty:true,status:'completed',exitCode:0,command:'fixture',cwd:'/',totalBytes:12}];
+const terminalCommand = { id: randomUUID(), tty: true, background: true, status: 'running', command: 'fixture', cwd: '/', totalBytes: 12 };
+state.tasks[0].runs[0].commands = [terminalCommand];
 state.tasks[0].currentRunId=state.tasks[0].runs[0].id;
 const a={...emptyView(p,t),prompt:'草稿 A',references:[{projectId:p,path:'a.txt',startLine:1,endLine:2,version:'a'.repeat(64)}],scroll:{top:0,follow:false,anchor:'event-20',offset:0,expanded:['tool-a']}};
 session.update({...emptyView(q,u),prompt:'草稿 B'});session.update(a);session.flush();
@@ -49,7 +50,20 @@ function sender(event){assert.equal(event.sender,win.webContents);assert.equal(e
 const fixture=id=>state.projects.find(p=>p.id===id);
 let delayReference=false, viewSaves=0;
 let failCopy=false, failLink=false;const copies=[],links=[];
-ipcMain.handle('command:output',event=>{sender(event);return {text:'theme-output',next:12,hasMore:false};});
+const commandLogs = new Map([[terminalCommand.id, 'theme-output']]), commandReads = [];
+let holdCommandRead;
+ipcMain.handle('command:output', async (event, { commandId, offset = 0 }) => {
+  sender(event);
+  commandReads.push({ commandId, offset });
+  const log = commandLogs.get(commandId) || '';
+  if (holdCommandRead && commandId === terminalCommand.id) {
+    const entered = holdCommandRead;
+    holdCommandRead = undefined;
+    await new Promise(entered);
+  }
+  return { text: log.slice(offset), next: log.length, totalBytes: log.length, hasMore: false };
+});
+ipcMain.handle('command:resize', event => { sender(event); });
 ipcMain.handle('app:copy-text',(event,text)=>{sender(event);if(failCopy)throw new Error('模拟复制失败');copies.push(text);});
 ipcMain.handle('app:open-link',(event,url)=>{sender(event);if(failLink)throw new Error('模拟打开失败');links.push(url);});
 ipcMain.handle('runs:plan',(event,input)=>{sender(event);return state.tasks.find(task=>task.id===input.taskId).runs.find(run=>run.id===input.runId).planText;});
@@ -270,10 +284,23 @@ app.whenReady().then(async()=>{
   await js("document.querySelector('.inspector-tabs button:last-child').click()");
   await waitFor("document.querySelector('.xterm-rows')?.textContent.includes('theme-output')");
   await js("void (window.themeTerminal=document.querySelector('.xterm'))");
+  commandLogs.set(terminalCommand.id, 'theme-output\r\nwhile-hidden');
+  const releaseRead = await new Promise(resolve => { holdCommandRead = resolve; });
   await toggle('task-panel');
   await waitFor("!document.querySelector('.inspector').offsetWidth");
+  const hiddenReads = commandReads.length;
+  releaseRead();
+  await new Promise(resolve => setTimeout(resolve, 850));
+  assert.equal(commandReads.length, hiddenReads, 'a collapsed terminal must not poll');
+  assert.equal(await js("document.querySelector('.xterm-rows').textContent.includes('while-hidden')"), false);
+  terminalCommand.status = 'completed';
+  terminalCommand.exitCode = 0;
+  fixtureUpdate(state.tasks[0]);
   await toggle('task-panel');
   await waitFor("document.querySelector('.inspector').offsetWidth===346");
+  await waitFor("document.querySelector('.xterm-rows').textContent.includes('while-hidden')");
+  assert.deepEqual(commandReads.slice(hiddenReads), [{ commandId: terminalCommand.id, offset: 12 }]);
+  assert.equal(await js("document.querySelector('.xterm-rows').textContent.match(/while-hidden/g)?.length"), 1);
   const initialTerminalColor = await js("getComputedStyle(document.querySelector('.pty-screen')).backgroundColor");
   await js("document.querySelector('.theme-trigger').click()");
   await waitFor("document.querySelector('#theme-menu:popover-open')");
@@ -289,6 +316,24 @@ app.whenReady().then(async()=>{
   assert.equal(await js("getComputedStyle(document.documentElement).colorScheme"), 'dark');
   assert.equal(await js("window.themeTerminal===document.querySelector('.xterm') && window.themeTerminal.textContent.includes('theme-output')"),true);
   assert.notEqual(await js("getComputedStyle(document.querySelector('.pty-screen')).backgroundColor"),initialTerminalColor);
+  const plainCommand = { id: randomUUID(), status: 'running', command: 'plain fixture', cwd: '/', totalBytes: 12 };
+  state.tasks[0].runs[0].commands.push(plainCommand);
+  commandLogs.set(plainCommand.id, 'plain-output');
+  fixtureUpdate(state.tasks[0]);
+  await waitFor("document.querySelector('.command-output')?.textContent==='plain-output'");
+  await toggle('task-panel');
+  await waitFor("!document.querySelector('.inspector').offsetWidth");
+  const hiddenPlainReads = commandReads.length;
+  commandLogs.set(plainCommand.id, 'plain-output-updated');
+  plainCommand.totalBytes = 20;
+  fixtureUpdate(state.tasks[0]);
+  await waitFor("document.querySelector('.command-panel small')?.textContent.includes('20 字节')");
+  assert.equal(commandReads.length, hiddenPlainReads, 'hidden non-PTY command descriptions must not fetch output');
+  await toggle('task-panel');
+  await waitFor("document.querySelector('.command-output')?.textContent==='plain-output-updated'");
+  assert.deepEqual(commandReads.slice(hiddenPlainReads), [{ commandId: plainCommand.id, offset: 0 }]);
+  plainCommand.status = 'completed';
+  fixtureUpdate(state.tasks[0]);
   await js("document.querySelector('.inspector-tabs button:first-child').click()");
   await waitFor("!document.querySelector('.terminal-panel')");
   if(process.env.JALO_THEME_SCREENSHOT){
